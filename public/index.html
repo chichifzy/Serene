@@ -1,0 +1,3588 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>如心</title>
+<style>
+	:root { --bg: #f6f5f2; --panel: #fff; --text: #2b2a28; --muted: #8a8780; --line: #e6e3dc; --accent: #5b7f6e; --accent-soft: #e7efe9; --me: #dfeae3; --danger: #b4533c; }
+	* { box-sizing: border-box; }
+	html, body { height: 100%; margin: 0; }
+	html { background: var(--bg); }
+	/* Before the macOS window changes size, the whole page fades out; the new step fades in after. */
+	body { transition: opacity .2s ease; }
+	body.leaving { opacity: 0; }
+	body { background: var(--bg); color: var(--text); font: 15px/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif; display: flex; flex-direction: column; }
+	header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+	.avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--accent); flex: none; object-fit: cover; display: block; }
+	.who { flex: 1; min-width: 0; }
+	.name { font-weight: 500; line-height: 1.3; }
+	.status { font-size: 12px; line-height: 1.35; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 6px 12px; }
+	button:hover { border-color: #cfcac0; }
+	button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+	button.danger { color: var(--danger); }
+	button:disabled { opacity: .5; cursor: default; }
+	.icon { border: none; background: none; color: var(--muted); padding: 4px 8px; }
+	.icon:hover { color: var(--text); }
+	/* The header's round icon buttons: big enough to hit, and kept clear of the window's drag strip (ChatWindowController.swift). */
+	.head-btn { position: relative; width: 34px; height: 34px; padding: 0; flex: none; display: grid; place-items: center; border: none; border-radius: 10px; background: none; color: var(--muted); transition: background .15s, color .15s; }
+	.head-btn:hover, .head-btn[aria-expanded="true"] { border: none; background: var(--bg); color: var(--accent); }
+	.head-btn svg { width: 21px; height: 21px; display: block; }
+	.head-btn .badge { position: absolute; top: 2px; right: 1px; margin: 0; min-width: 15px; height: 15px; line-height: 15px; padding: 0 3px; font-size: 10px; box-shadow: 0 0 0 2px var(--panel); }
+	main { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; overflow-anchor: none; }
+	/* A long chat overflows and scrolls; without this, flexbox shrinks lines that clip (the one-line action notes) to nothing. */
+	main > * { flex-shrink: 0; }
+	.msg { max-width: 82%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; }
+	.msg.serene { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-top-left-radius: 4px; }
+	.msg.user { align-self: flex-end; background: var(--me); border-top-right-radius: 4px; }
+	.note { align-self: center; font-size: 12px; color: var(--muted); }
+	.note.error { color: var(--danger); }
+	/* What she did with a tool: a quiet centered line between the bubbles. */
+	.note.action { max-width: 86%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.note.action b { font-weight: 500; color: var(--text); opacity: .72; }
+	.note.thinking { display: flex; align-items: baseline; max-width: 86%; min-width: 0; white-space: nowrap; }
+	.note.thinking b { flex: none; font-weight: 500; color: var(--text); opacity: .72; }
+	.note.thinking .label { flex: none; }
+	.note.thinking .text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; opacity: .8; -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
+	.note.thinking.done { cursor: help; }
+	/* A run of tool notes folds into one line of counts; clicking it brings the lines back. */
+	.note.fold-line { border: none; background: none; padding: 0; align-self: center; max-width: 86%; font-size: 12px; color: var(--muted); cursor: pointer; }
+	.note.fold-line b { font-weight: 500; color: var(--text); opacity: .72; }
+	.note.fold-line:hover, .note.fold-line:hover b { color: var(--text); opacity: 1; }
+	.note.fold-line .chev { display: inline-block; font-size: 10px; margin-left: 3px; transition: transform .15s; }
+	.note.fold-line.open .chev { transform: rotate(90deg); }
+	.tool-run { display: flex; flex-direction: column; gap: 8px; transition: max-height .3s cubic-bezier(.55, .05, .65, 1), opacity .22s ease; }
+	.tool-run[hidden] { display: none; }
+	.tool-run.tucking { opacity: 0; overflow: hidden; }
+	/* A bash run: a quiet line that opens into the command, its output and how long it has been going. */
+	.note.bash { max-width: 92%; cursor: pointer; user-select: none; }
+	.note.bash .chev { display: inline-block; transition: transform .15s; font-size: 10px; margin-left: 2px; }
+	.note.bash.open .chev { transform: rotate(90deg); }
+	.note.bash .head { text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.note.bash .head b { font-weight: 500; color: var(--text); opacity: .72; }
+	.note.bash .head .state { color: var(--accent); }
+	.note.bash .head .state.bad { color: var(--danger); }
+	.bash-card { align-self: center; width: 100%; max-width: 92%; margin-top: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 12px; text-align: left; }
+	.bash-card .cmd { font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; color: var(--text); }
+	.bash-card .out { margin-top: 6px; font: 11px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; max-height: 180px; overflow-y: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; color: var(--muted); }
+	.bash-card .meta { margin-top: 5px; color: var(--muted); display: flex; justify-content: space-between; }
+	.bash-card .meta .result-bad { color: var(--danger); }
+	/* 如心's bubbles hold rendered Markdown, so lines break where the blocks say, not where the text has a newline. */
+	.msg.serene { white-space: normal; }
+	.msg.serene + .msg.serene { margin-top: -4px; }
+	.msg p { margin: 0; }
+	.msg p + *, .msg * + p { margin-top: .45em; }
+	.msg ul, .msg ol { margin: .2em 0; padding-left: 1.3em; }
+	.msg li + li { margin-top: .15em; }
+	.msg .h { font-weight: 600; }
+	/* A report: one wider card, with room between its sections. */
+	.msg.serene.report { width: 92%; max-width: 92%; padding: 11px 15px 12px; line-height: 1.62; }
+	.msg.report p + *, .msg.report * + p { margin-top: .6em; }
+	.msg.report ul, .msg.report ol { margin: .35em 0; }
+	.msg.report li + li { margin-top: .25em; }
+	.msg.report .h { margin-top: .9em; line-height: 1.4; }
+	.msg.report .h:first-child { margin-top: 0; }
+	.msg.report .h1, .msg.report .h2 { font-size: 15.5px; }
+	.msg.report .h3 { font-size: 14.5px; }
+	.msg.report .h + * { margin-top: .35em; }
+	.msg .table-wrap { margin: .5em 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+	.msg table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 1.5; }
+	.msg th, .msg td { padding: 5px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+	.msg th { font-weight: 600; background: var(--bg); white-space: nowrap; }
+	.msg tr:last-child td { border-bottom: none; }
+	.msg td + td, .msg th + th { border-left: 1px solid var(--line); }
+	.msg blockquote { margin: .3em 0; padding-left: .7em; border-left: 3px solid var(--line); color: var(--muted); }
+	.msg code { font: 13px/1.5 ui-monospace, Menlo, monospace; background: var(--bg); border-radius: 4px; padding: 0 3px; }
+	.msg pre { margin: .4em 0; padding: 8px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; white-space: pre; }
+	.msg pre code { background: none; padding: 0; }
+	.msg .code-block { margin: .4em 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+	.msg .code-block pre { margin: 0; border: none; border-radius: 0; }
+	.msg .code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 2px 10px; border-bottom: 1px solid var(--line); font: 12px/1.6 ui-monospace, Menlo, monospace; color: var(--muted); }
+	.msg .code-copy { border: none; background: none; color: var(--muted); padding: 2px 8px; font-size: 12px; border-radius: 6px; }
+	.msg .code-copy:hover { color: var(--text); background: var(--panel); }
+	.msg .code-copy.done { color: var(--accent); }
+	/* Syntax colors, a muted light palette to sit with the page (class names from highlight.js). */
+	.hljs-comment, .hljs-quote { color: #9a968c; font-style: italic; }
+	.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-meta .hljs-keyword { color: #8a4f7d; }
+	.hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: #4f7a3a; }
+	.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-variable.constant_ { color: #b06a2c; }
+	.hljs-title, .hljs-title.function_, .hljs-section, .hljs-selector-id { color: #3d6a9a; }
+	.hljs-title.class_, .hljs-type, .hljs-built_in, .hljs-class .hljs-title { color: #2f7d7a; }
+	.hljs-attr, .hljs-attribute, .hljs-property, .hljs-selector-class, .hljs-template-variable { color: #96632d; }
+	.hljs-tag, .hljs-name { color: #3d6a9a; }
+	.hljs-meta, .hljs-selector-pseudo { color: #7a7368; }
+	.hljs-deletion { color: var(--danger); }
+	.hljs-emphasis { font-style: italic; }
+	.hljs-strong { font-weight: 600; }
+	.msg a { color: var(--accent); }
+	.typing > p:last-child::after, .typing > .h:last-child::after, .typing > :is(ul, ol):last-child > li:last-child::after, .typing > .table-wrap:last-child tr:last-child > :last-child::after {
+		content: "▍"; color: var(--muted); animation: blink 1s steps(2) infinite;
+	}
+	@keyframes blink { 50% { opacity: 0; } }
+	footer { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 12px; position: relative; }
+	/* ↓ floats over the bottom of the chat, just above the input, once the chat is scrolled up. */
+	.to-bottom { position: absolute; left: 50%; bottom: calc(100% + 12px); width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; font-size: 17px; line-height: 1; color: var(--accent); background: var(--panel); border: 1px solid var(--line); box-shadow: 0 4px 14px rgba(43, 42, 40, .12); opacity: 0; transform: translate(-50%, 8px); pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 4; }
+	.to-bottom.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+	.to-bottom:hover { border-color: #cfcac0; color: var(--text); }
+	@media (prefers-reduced-motion: reduce) { .to-bottom { transition: none; } }
+	.approval { border: 1px solid #e3d7b8; background: #fbf7ec; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+	.approval .title { font-weight: 500; margin-bottom: 6px; }
+	.approval pre { margin: 0 0 10px; max-height: 160px; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+	.approval .actions { display: flex; gap: 8px; justify-content: flex-end; }
+	.approval .diff { margin: 0 0 10px; max-height: 220px; }
+
+	/* 修改记录: one row per file (path +n -m), the diff under it. */
+	.changes { align-self: flex-start; width: 82%; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; border-top-left-radius: 4px; padding: 8px 10px; }
+	.changes .head { font-size: 12px; color: var(--muted); margin: 0 2px 6px; }
+	/* With four files or more, the card starts folded to its head; the head opens the file list. */
+	.changes.folded .head { cursor: pointer; user-select: none; }
+	.changes.folded .head .caret { display: inline-block; width: 10px; margin-right: 4px; transition: transform .15s; color: var(--muted); }
+	.changes.folded.open .head .caret { transform: rotate(90deg); }
+	.changes.folded:not(.open) .file-row, .changes.folded:not(.open) .diff { display: none; }
+	.file-row { display: flex; width: 100%; align-items: center; gap: 8px; border: none; background: none; padding: 4px 2px; border-radius: 6px; text-align: left; font: 12px/1.5 ui-monospace, Menlo, monospace; }
+	.file-row:hover { background: var(--bg); }
+	.file-row .caret { color: var(--muted); width: 10px; flex: none; transition: transform .15s; }
+	.file-row.open .caret { transform: rotate(90deg); }
+	.file-row .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+	.file-row .name bdi { direction: ltr; }
+	.file-row .reveal { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: -2px 0; border-radius: 6px; color: var(--muted); opacity: .7; cursor: pointer; }
+	.file-row .reveal svg { width: 14px; height: 14px; }
+	.file-row .reveal:hover { opacity: 1; color: var(--text); background: var(--line); }
+	.plus { color: #3f8a55; }
+	.minus { color: var(--danger); }
+	.diff { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: 12px/1.5 ui-monospace, Menlo, monospace; margin: 2px 0 6px; }
+	.diff div { white-space: pre; padding: 0 8px; min-width: max-content; }
+	.diff .add { background: #e9f5ec; }
+	.diff .del { background: #fbecea; }
+	.diff .hunk { color: var(--muted); background: var(--bg); }
+	.diff .more { color: var(--muted); white-space: normal; padding: 4px 8px; }
+	.composer { display: flex; gap: 8px; align-items: flex-end; position: relative; }
+	/* Round buttons next to the input: + opens the attach menu, ↑ sends. Same height as a one-line input. */
+	.round { width: 36px; height: 36px; flex: none; border-radius: 50%; padding: 0; display: grid; place-items: center; }
+	.round svg { width: 18px; height: 18px; }
+	#sendBtn:disabled { opacity: .35; }
+	/* While she works, ■ takes ↑'s place; ↑ flies in from the right once there is something to send, and out when it is cleared. */
+	#sendBtn { transition: width .22s ease, margin-left .22s ease, opacity .18s ease, transform .22s cubic-bezier(.2, .8, .3, 1); }
+	.composer.working:not(.has-input) #sendBtn { width: 0; margin-left: -8px; border-width: 0; opacity: 0; transform: translateX(28px); pointer-events: none; }
+	#stopBtn { background: var(--accent-soft); border-color: #cfdcd4; color: var(--accent); }
+	#stopBtn:hover { background: #dbe7df; border-color: #b9cdc1; }
+	#stopBtn svg { width: 20px; height: 20px; }
+	@media (prefers-reduced-motion: reduce) { #sendBtn { transition: none; } }
+	#plusBtn { color: var(--muted); }
+	#plusBtn:hover, #plusBtn.open { color: var(--text); }
+	#plusBtn svg { transition: transform .2s ease; }
+	#plusBtn.open svg { transform: rotate(45deg); }
+	.attach-menu { position: absolute; right: 44px; bottom: 44px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px; box-shadow: 0 6px 20px rgba(43, 42, 40, .1); display: flex; flex-direction: column; min-width: 128px; transform-origin: bottom right; animation: pop .18s cubic-bezier(.2, .9, .3, 1.2) both; z-index: 5; }
+	.attach-menu button { display: flex; align-items: center; gap: 10px; border: none; background: none; padding: 7px 10px; border-radius: 8px; text-align: left; }
+	.attach-menu button:hover { background: var(--bg); }
+	.attach-menu svg { width: 20px; height: 20px; flex: none; }
+	/* Above the input: folders 如心 keeps in focus, and the files going out with the next message. Each has an ×. */
+	.tray { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--muted); margin: 0 2px 8px; }
+	.tray .label { margin-right: 2px; }
+	.chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 1px 4px 1px 7px; font-size: 12px; line-height: 20px; }
+	.chip svg { width: 13px; height: 13px; flex: none; }
+	.chip .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
+	.chip .path bdi { direction: ltr; }
+	.chip .x { border: none; background: none; color: inherit; opacity: .55; padding: 0 3px; font-size: 13px; line-height: 1; border-radius: 50%; }
+	.chip .x:hover { opacity: 1; background: rgba(91, 127, 110, .15); }
+	.chip.file { background: var(--bg); color: var(--text); border: 1px solid var(--line); }
+	/* The files a message carried, under its bubble. */
+	.sent-files { align-self: flex-end; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 82%; margin-top: -4px; }
+	.sent-files .chip { padding-right: 9px; }
+	textarea { flex: 1; resize: none; font: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; max-height: 140px; outline: none; background: var(--bg); color: var(--text); }
+	textarea:focus { border-color: var(--accent); background: #fff; }
+
+	/* Setup: one centered column, one title per page ("注入灵魂", "你相信我吗"), one step at a time. */
+	.setup { flex: 1; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 52px 24px 40px; overflow-y: auto; }
+	.setup h1 { font-size: 26px; font-weight: 300; letter-spacing: .35em; margin: 0 0 28px; padding-left: .35em; }
+	.step { width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 10px; }
+	input { width: 100%; font: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; color: var(--text); outline: none; }
+	input:focus { border-color: var(--accent); }
+	.models { max-height: 204px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 4px; }
+	.models button { display: block; width: 100%; text-align: left; border: none; border-radius: 7px; padding: 6px 10px; font: 13px/1.5 ui-monospace, Menlo, monospace; background: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.models button:hover { background: var(--bg); }
+	.models button.chosen { background: var(--accent-soft); color: var(--accent); }
+	.hint { font-size: 13px; color: var(--muted); min-height: 20px; text-align: center; }
+	.hint.error { color: var(--danger); }
+	.next { padding: 10px; margin-top: 4px; }
+	.corner { position: absolute; top: 12px; right: 14px; }
+	/* Settings pages: mini tabs at the bottom, shown once a connection is saved. */
+	.tabs { position: absolute; bottom: 14px; display: flex; gap: 4px; }
+	.tabs button { border: none; background: none; color: var(--muted); font-size: 12px; padding: 3px 10px; border-radius: 999px; }
+	.tabs button:hover { color: var(--text); }
+	.tabs button.current { background: var(--accent-soft); color: var(--accent); }
+	.trust { gap: 14px; }
+	.trust input[type=range] { padding: 0; border: none; background: none; accent-color: var(--accent); cursor: pointer; }
+	.ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: -8px; padding: 0 2px; }
+	.ticks span.current { color: var(--accent); }
+	.level-name { text-align: center; font-size: 16px; }
+	.level-text { text-align: center; font-size: 13px; color: var(--muted); min-height: 40px; line-height: 1.55; }
+	.approval .risk { color: var(--danger); font-size: 12px; margin: -2px 0 6px; }
+
+	/* 设置 > MCP: one card per server, a switch for the server, its tools as tags that a click crosses out. */
+	.step.mcp { max-width: 460px; gap: 10px; }
+	.mcp-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); padding: 0 2px; }
+	.mcp-bar button { font-size: 13px; padding: 4px 12px; border-radius: 999px; }
+	.mcp-list { display: flex; flex-direction: column; gap: 8px; max-height: min(48vh, 420px); overflow-y: auto; padding: 1px; }
+	.bar-actions { display: flex; gap: 6px; }
+	.skill-from { flex: none; font-size: 11.5px; color: var(--muted); background: var(--bg); border-radius: 999px; padding: 1px 8px; }
+	.skill-desc { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+	.server { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px 10px; }
+	.server .top { display: flex; align-items: center; gap: 9px; }
+	.server .top .skill-actions { flex: none; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+	/* The reminder dialog: what to remind, then how it repeats. */
+	.reminder-row { display: flex; gap: 8px; margin-top: 8px; }
+	.reminder-row select, .reminder-row input { flex: 1; min-width: 0; }
+	select, input[type="time"], input[type="datetime-local"] { font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--panel); }
+	/* The reminder card: its text, when it fires, and what can be done with it. */
+	.reminder-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+	.reminder-when { flex: none; font-size: 11.5px; line-height: 20px; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 0 9px; white-space: nowrap; }
+	.reminder-by { flex: none; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+	.reminder-head .skill-actions { flex: none; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+	.reminder-text { font-size: 13.5px; line-height: 1.55; margin-top: 6px; white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+	.reminder-text.open { display: block; }
+	.reminder-more { margin-top: 2px; font-size: 12px; }
+	.reminder-off .reminder-when { color: var(--muted); background: var(--bg); }
+	.reminder-off .reminder-text { opacity: .5; }
+	.server .dot { width: 7px; height: 7px; border-radius: 50%; background: #cfcac0; flex: none; }
+	.server .dot.ok { background: #5b9a72; }
+	.server .dot.error { background: var(--danger); }
+	.server .dot.checking { background: #d4a94a; animation: blink 1s steps(2) infinite; }
+	.server .title { flex: 1; min-width: 0; }
+	.server .sname { font-weight: 500; font-size: 14px; line-height: 1.4; }
+	.server .sum { font: 11.5px/1.4 ui-monospace, Menlo, monospace; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.server .err { font-size: 12px; color: var(--danger); margin-top: 6px; line-height: 1.5; }
+	.server .meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+	.server.off .sname, .server.off .tools { opacity: .45; }
+	.tools { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; transition: opacity .2s; }
+	.tool { border: none; border-radius: 999px; padding: 0 9px; font: 11.5px/21px ui-monospace, Menlo, monospace; background: var(--accent-soft); color: var(--accent); transition: background .15s, color .15s; }
+	.tool:hover { background: #d9e7dd; border: none; }
+	.tool.off { background: var(--bg); color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(138, 135, 128, .8); }
+	.tool.off:hover { background: #eeece7; }
+	/* A long tool list folds to its first few tags; the row under it says how many and opens the rest. */
+	.tool[hidden] { display: none; }
+	.tool[hidden] { display: none; }
+	.tools-fold { display: flex; align-items: center; gap: 8px; margin-top: 7px; font-size: 12px; color: var(--muted); }
+	.tools-fold .link { color: var(--accent); }
+	.tools-fold .link:hover { color: var(--text); }
+	.tools-fold .caret { display: inline-block; transition: transform .2s; }
+	.tools-fold.open .caret { transform: rotate(180deg); }
+	.switch { width: 32px; height: 18px; border-radius: 999px; border: none; padding: 0; background: #d9d5cc; position: relative; flex: none; transition: background .2s; }
+	.switch:hover { border: none; }
+	.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(43, 42, 40, .25); transition: transform .2s cubic-bezier(.3, .8, .4, 1.2); }
+	.switch.on { background: var(--accent); }
+	.switch.on::after { transform: translateX(14px); }
+	.link { border: none; background: none; padding: 0 2px; color: var(--muted); font-size: 12px; }
+	.link:hover { border: none; color: var(--text); }
+	.link.confirm, .link.confirm:hover { color: var(--danger); }
+	.empty { text-align: center; font-size: 13px; color: var(--muted); padding: 22px 12px; line-height: 1.7; border: 1px dashed var(--line); border-radius: 12px; }
+
+	/* The paste dialog, from the MCP page or from the button 如心 puts above the input. */
+	.overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: rgba(43, 42, 40, .16); animation: fade .18s ease both; }
+	.dialog { width: 100%; max-width: 440px; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 14px; box-shadow: 0 14px 40px rgba(43, 42, 40, .16); display: flex; flex-direction: column; gap: 10px; animation: pop .22s cubic-bezier(.2, .9, .3, 1.2) both; }
+	.dialog h2 { margin: 0; font-size: 15px; font-weight: 500; }
+	.dialog .sub { margin-top: -6px; font-size: 12.5px; color: var(--muted); line-height: 1.55; }
+	.dialog textarea { flex: none; min-height: 150px; max-height: 240px; resize: vertical; font: 12px/1.55 ui-monospace, Menlo, monospace; }
+	.dialog .found { min-height: 20px; font-size: 12.5px; color: var(--muted); }
+	.dialog .found.ok { color: var(--accent); }
+	.dialog .found.error { color: var(--danger); }
+	.dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
+	.results { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+	.results .row { display: flex; gap: 8px; align-items: baseline; }
+	.results .mark { flex: none; width: 14px; text-align: center; }
+	.results .ok .mark { color: #3f8a55; }
+	.results .bad .mark, .results .bad .why { color: var(--danger); }
+	.results .why { font-size: 12px; }
+
+	/* Above the input when 如心 was asked for something she has no tool for. */
+	.offer { display: flex; align-items: center; gap: 2px; margin: 0 2px 8px; }
+	.offer-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 3px 11px 3px 9px; border-radius: 999px; border: 1px dashed #a9c2b4; background: var(--accent-soft); color: var(--accent); animation: pop .26s cubic-bezier(.2, .9, .3, 1.25) both; transform-origin: bottom left; }
+	.offer-btn:hover { border-color: var(--accent); }
+	.offer-btn svg { width: 14px; height: 14px; }
+	.offer .x { border: none; background: none; color: var(--muted); padding: 0 6px; font-size: 14px; line-height: 1; }
+	.offer .x:hover { color: var(--text); }
+	/* 反问: 如心's answers to pick from, above the input; the input glows until the user answers in any way. */
+	.ask-bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 2px 8px; }
+	.ask-opt { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid #c6d6cc; background: var(--panel); color: var(--text); animation: pop .26s cubic-bezier(.2, .9, .3, 1.25) both; transform-origin: bottom left; }
+	.ask-opt:hover { border-color: var(--accent); background: var(--accent-soft); }
+	.ask-opt .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ask-opt.recommended { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+	.ask-opt .tag { flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #fff; }
+	#input.asking { border-color: var(--accent); animation: ask-glow 1.8s ease-in-out infinite; }
+	@keyframes ask-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(91, 127, 110, 0); } 50% { box-shadow: 0 0 0 3px rgba(91, 127, 110, .28); } }
+	@media (prefers-reduced-motion: reduce) { #input.asking { animation: none; box-shadow: 0 0 0 2px rgba(91, 127, 110, .25); } }
+
+	/* Everything that appears fades in from transparent. */
+	.fade { animation: fade .4s ease both; }
+	@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+	/* A new chat bubble pops out of its tail corner: 如心's from the top left, yours from the top right. */
+	.pop { animation: pop .26s cubic-bezier(.2, .9, .3, 1.25) both; }
+	.msg.serene.pop { transform-origin: top left; }
+	.msg.user.pop { transform-origin: top right; }
+	@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.9); } to { opacity: 1; transform: none; } }
+	@media (prefers-reduced-motion: reduce) { .pop { animation: fade .2s ease both; } }
+	@media (prefers-reduced-motion: reduce) { .tool-run { transition: opacity .1s ease; } }
+	/* The session list under 会话: 如心 & 我, then her agents' chats; running ones spin. */
+	.badge { display: inline-block; min-width: 16px; height: 16px; line-height: 16px; margin-left: 4px; padding: 0 4px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; text-align: center; vertical-align: 1px; }
+	.session-menu { position: fixed; right: 12px; z-index: 15; width: 280px; max-height: 62vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px; box-shadow: 0 8px 24px rgba(43, 42, 40, .12); display: flex; flex-direction: column; gap: 1px; transform-origin: top right; animation: pop .18s cubic-bezier(.2, .9, .3, 1.2) both; }
+	.session { display: flex; align-items: center; gap: 8px; width: 100%; flex: none; border: none; background: none; text-align: left; padding: 7px 10px; border-radius: 8px; }
+	.session:hover { background: var(--bg); border: none; }
+	.session.current { background: var(--accent-soft); }
+	.s-body { flex: 1; min-width: 0; }
+	.s-title { font-size: 13.5px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.s-sub { font-size: 11.5px; line-height: 1.45; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.s-sep { flex: none; font-size: 11.5px; color: var(--muted); padding: 8px 10px 2px; border-top: 1px solid var(--line); margin-top: 4px; }
+	.s-fold { flex: none; display: flex; gap: 14px; padding: 4px 10px 6px; }
+	.s-fold .link { color: var(--accent); }
+	.s-fold .link:hover { color: var(--text); }
+	.s-empty { flex: none; font-size: 12px; color: var(--muted); padding: 6px 10px 8px; }
+	/* Delete on an ended task: a grey bin, then a red tick to confirm. A span, since a button can't sit inside the row's button. */
+	.s-del { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; color: var(--muted); opacity: .7; cursor: pointer; }
+	.s-del svg { width: 15px; height: 15px; }
+	.s-del:hover { opacity: 1; background: var(--line); }
+	.s-del.confirm { color: var(--danger); opacity: 1; }
+	.s-del.confirm:hover { background: #f6e4df; }
+	.spinner { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+	@keyframes spin { to { transform: rotate(360deg); } }
+	.ctx-menu { position: fixed; z-index: 30; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 4px; box-shadow: 0 6px 20px rgba(43, 42, 40, .14); }
+	.ctx-menu button { display: block; border: none; background: none; padding: 6px 12px; border-radius: 7px; color: var(--danger); font-size: 13px; white-space: nowrap; }
+	.ctx-menu button:hover { background: var(--bg); border: none; }
+	/* Looking at a chat between 如心 and an agent: a bar over it, and no input under it. */
+	.viewbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 16px; background: var(--accent-soft); border-bottom: 1px solid var(--line); }
+	.vb-text { flex: 1; min-width: 0; }
+	.vb-title { font-size: 13.5px; font-weight: 500; color: var(--accent); line-height: 1.45; }
+	.vb-sub { font-size: 12px; color: var(--muted); line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.viewbar button { font-size: 12.5px; padding: 3px 12px; border-radius: 999px; flex: none; }
+	.view-hint { text-align: center; font-size: 12px; color: var(--muted); padding: 2px 0; }
+	body:not(.viewing) #viewBar, body:not(.viewing) #viewHint { display: none; }
+	body.viewing #composer, body.viewing #focusTray, body.viewing #attachTray, body.viewing #mcpOffer, body.viewing #askBar { display: none !important; }
+	/* In the main chat: an agent handed a task back. A click opens its chat. */
+	.note.task { border: none; background: none; padding: 0; font-size: 12px; color: var(--muted); max-width: 86%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.note.task:hover { color: var(--text); border: none; }
+	.note.task b { font-weight: 500; color: var(--accent); }
+	/* 设置 > 代理 */
+	.tool.fixed { cursor: default; }
+	.tool.fixed:hover { background: var(--accent-soft); }
+	.tool.fixed.off:hover { background: var(--bg); }
+	.tool:disabled { opacity: 1; cursor: default; }
+	.pick { display: flex; flex-direction: column; }
+	.parallel-row { display: flex; align-items: flex-start; gap: 7px; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; user-select: none; }
+	.parallel-row input[type=checkbox] { width: auto; padding: 0; border: none; margin: 0; margin-top: 2px; flex: none; accent-color: var(--accent); cursor: pointer; }
+	.parallel-row > span { flex: 1; min-width: 0; font-size: 12.5px; display: flex; flex-direction: column; gap: 1px; }
+	.parallel-row span span { display: block; color: var(--muted); font-size: 11.5px; font-weight: 400; }
+	.pick-head { font-size: 12.5px; }
+	.pick-head span { color: var(--muted); font-size: 11.5px; margin-left: 4px; }
+	.pick .tools { margin-top: 5px; }
+	.pick-server { margin-top: 4px; }
+	.pick-sname { width: 100%; font-size: 12px; color: var(--text); display: flex; gap: 6px; align-items: center; border: none; background: none; padding: 3px 4px; border-radius: 6px; text-align: left; }
+	.pick-sname:hover { background: var(--bg); }
+	.pick-sname .caret { color: var(--muted); width: 10px; flex: none; transition: transform .15s; }
+	.pick-server.open .caret { transform: rotate(90deg); }
+	.pick-sname .sname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.pick-sname .count { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+	.pick-sname .count.some { color: var(--accent); }
+	.pick-sname .link { color: var(--accent); font-size: 11.5px; cursor: pointer; }
+	.pick-server .tools { margin: 3px 0 4px 20px; }
+	.pick-empty { font-size: 12px; color: var(--muted); margin-top: 3px; }
+	.pick-scroll { max-height: 200px; overflow-y: auto; }
+	.dialog textarea.short { min-height: 72px; max-height: 160px; font: 13.5px/1.55 -apple-system, "PingFang SC", sans-serif; }
+	.hidden { display: none !important; }
+	.msg.queued, .note.queued { display: none; }
+	/* In the macOS app the header is the title bar: room for the window buttons on the left, the toolbar's height. */
+	html[data-shell="mac"] header { height: 52px; padding: 0 12px 0 96px; gap: 6px; }
+	html[data-shell="mac"] header .who { margin-left: 4px; }
+</style>
+</head>
+<body>
+<header class="hidden" id="header">
+	<img class="avatar" src="/avatar.png" alt="如心">
+	<div class="who">
+		<div class="name">如心</div>
+		<div class="status" id="status">在线</div>
+	</div>
+	<button class="head-btn" id="sessionsBtn" title="会话" aria-label="会话" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.8A2.8 2.8 0 0 1 7.3 4h9.4a2.8 2.8 0 0 1 2.8 2.8v6.4a2.8 2.8 0 0 1-2.8 2.8h-5.2l-4 3.4v-3.4h-.2a2.8 2.8 0 0 1-2.8-2.8Z"/><path d="M8.6 10h.01M12 10h.01M15.4 10h.01" stroke-width="2.3"/></svg><span class="badge hidden" id="sessionBadge"></span></button>
+	<button class="head-btn" id="settingsBtn" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.6a1.7 1.7 0 0 1 3.4 0l.1.6a1.7 1.7 0 0 0 2.5 1l.5-.3a1.7 1.7 0 0 1 2.4 2.4l-.3.5a1.7 1.7 0 0 0 1 2.5l.6.1a1.7 1.7 0 0 1 0 3.4l-.6.1a1.7 1.7 0 0 0-1 2.5l.3.5a1.7 1.7 0 0 1-2.4 2.4l-.5-.3a1.7 1.7 0 0 0-2.5 1l-.1.6a1.7 1.7 0 0 1-3.4 0l-.1-.6a1.7 1.7 0 0 0-2.5-1l-.5.3a1.7 1.7 0 0 1-2.4-2.4l.3-.5a1.7 1.7 0 0 0-1-2.5l-.6-.1a1.7 1.7 0 0 1 0-3.4l.6-.1a1.7 1.7 0 0 0 1-2.5l-.3-.5a1.7 1.7 0 0 1 2.4-2.4l.5.3a1.7 1.7 0 0 0 2.5-1Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+</header>
+<div class="session-menu hidden" id="sessionMenu" role="menu"></div>
+<div class="ctx-menu hidden" id="ctxMenu" role="menu"><button id="ctxDelete">删除会话</button></div>
+<div class="viewbar" id="viewBar">
+	<div class="vb-text"><div class="vb-title" id="viewTitle"></div><div class="vb-sub" id="viewSub"></div></div>
+	<button class="danger" id="viewStop">停止</button>
+	<button id="viewBack">返回</button>
+</div>
+
+<section class="setup hidden" id="setup">
+	<button class="icon corner hidden" id="backBtn">返回</button>
+	<h1 id="setupTitle">注入灵魂</h1>
+	<div class="step hidden" id="stepKey">
+		<input id="baseUrl" placeholder="API 地址" autocomplete="off" spellcheck="false">
+		<input id="apiKey" type="password" placeholder="sk-…" autocomplete="off" spellcheck="false">
+		<button class="primary next" id="keyNext">下一步</button>
+		<div class="hint" id="keyHint"></div>
+	</div>
+	<div class="step hidden" id="stepModel">
+		<input class="hidden" id="modelFilter" placeholder="搜索" autocomplete="off" spellcheck="false">
+		<div class="models hidden" id="modelList"></div>
+		<input class="hidden" id="modelInput" placeholder="没读到模型列表，填个模型名" autocomplete="off" spellcheck="false">
+		<button class="primary next" id="modelNext">下一步</button>
+		<div class="hint" id="modelHint"></div>
+	</div>
+	<div class="step trust hidden" id="stepTrust">
+		<div class="level-name" id="trustName"></div>
+		<input type="range" id="trustRange" min="0" max="3" step="1" aria-label="信任度">
+		<div class="ticks" id="trustTicks"><span>0</span><span>1</span><span>2</span><span>3</span></div>
+		<div class="level-text" id="trustText"></div>
+		<div class="hint" id="trustHint"></div>
+	</div>
+	<div class="step mcp hidden" id="stepMcp">
+		<div class="mcp-bar"><span id="mcpTip">点工具名可以单独关掉它</span><button id="mcpNew">＋ 添加</button></div>
+		<div class="mcp-list" id="mcpList"></div>
+		<div class="hint" id="mcpHint"></div>
+	</div>
+	<div class="step mcp hidden" id="stepAgent">
+		<div class="mcp-bar"><span>活儿多的时候，如心会派给它们</span><button id="agentNew">＋ 新建</button></div>
+		<div class="mcp-list" id="agentList"></div>
+		<div class="hint" id="agentHint"></div>
+	</div>
+	<div class="step mcp hidden" id="stepSkill">
+		<div class="mcp-bar"><span>如心会在用得上的时候自己翻说明</span><span class="bar-actions"><button id="skillUpload">上传 zip</button><button id="skillNew">＋ 新建</button></span></div>
+		<div class="mcp-list" id="skillList"></div>
+		<div class="hint" id="skillHint"></div>
+	</div>
+	<div class="step mcp hidden" id="stepReminder">
+		<div class="mcp-bar"><span>到时间如心会自己开口</span><button id="reminderNew">＋ 新建</button></div>
+		<div class="mcp-list" id="reminderList"></div>
+		<div class="hint" id="reminderHint"></div>
+	</div>
+	<nav class="tabs hidden" id="setupTabs">
+		<button data-page="key">连接</button>
+		<button data-page="model">模型</button>
+		<button data-page="trust">信任度</button>
+		<button data-page="mcp">MCP</button>
+		<button data-page="skill">Skill</button>
+		<button data-page="agent">代理</button>
+		<button data-page="reminder">提醒</button>
+	</nav>
+</section>
+
+<main class="hidden" id="chat"></main>
+
+<footer class="hidden" id="footer">
+	<button class="to-bottom" id="toBottom" title="回到最新" aria-label="回到最新">↓</button>
+	<div id="approvals"></div>
+	<div class="offer hidden" id="mcpOffer">
+		<button class="offer-btn" id="mcpOfferBtn"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 2.5v4M12.5 2.5v4M5 6.5h10v2.8a5 5 0 0 1-10 0Z"/><path d="M10 14.3v3.2"/></svg>通过 MCP 添加工具</button>
+		<button class="x" id="mcpOfferX" title="不用了" aria-label="不用了">×</button>
+	</div>
+	<div class="ask-bar hidden" id="askBar" role="group" aria-label="如心的候选回答"></div>
+	<div class="tray hidden" id="focusTray"><span class="label">如心正在关注</span></div>
+	<div class="tray hidden" id="attachTray"><span class="label">随消息发送</span></div>
+	<div class="view-hint" id="viewHint">这是如心和代理之间的对话，你只能看</div>
+	<div class="composer" id="composer">
+		<textarea id="input" rows="1" placeholder="说点什么…"></textarea>
+		<button class="round" id="plusBtn" title="让如心关注一个文件夹或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg></button>
+		<button class="round hidden" id="stopBtn" title="停下" aria-label="停下"><svg viewBox="0 0 20 20"><rect x="6" y="6" width="8" height="8" rx="2" fill="currentColor"/></svg></button>
+		<button class="primary round" id="sendBtn" title="发送" aria-label="发送" disabled><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15.5V4.5M5 9.5l5-5 5 5"/></svg></button>
+		<div class="attach-menu hidden" id="attachMenu" role="menu">
+			<button role="menuitem" data-kind="folder" title="一直让如心关注，点 × 取消"><svg viewBox="0 0 20 20"><path d="M2.5 6A1.5 1.5 0 0 1 4 4.5h3.4l1.6 1.8H16A1.5 1.5 0 0 1 17.5 7.8v7.7A1.5 1.5 0 0 1 16 17H4a1.5 1.5 0 0 1-1.5-1.5Z" fill="#e7efe9" stroke="#5b7f6e" stroke-width="1.4" stroke-linejoin="round"/><path d="M2.5 8.6h15" stroke="#5b7f6e" stroke-width="1.4"/></svg>文件夹</button>
+			<button role="menuitem" data-kind="file" title="随下一条消息发给如心"><svg viewBox="0 0 20 20" fill="none" stroke="#5b7f6e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15.6 9.6-5.9 5.9a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.6-5.6"/></svg>附件</button>
+		</div>
+	</div>
+</footer>
+
+<div class="overlay hidden" id="mcpDialog">
+	<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mcpDialogTitle">
+		<h2 id="mcpDialogTitle">通过 MCP 添加工具</h2>
+		<div class="sub" id="mcpDialogSub"></div>
+		<textarea id="mcpPaste" spellcheck="false" autocomplete="off" placeholder='{
+  "mcpServers": {
+    "名字": { "command": "npx", "args": ["-y", "…"] }
+  }
+}'></textarea>
+		<div class="results hidden" id="mcpResults"></div>
+		<div class="found" id="mcpFound"></div>
+		<div class="actions"><button id="mcpCancel">取消</button><button class="primary" id="mcpAdd" disabled>添加</button></div>
+	</div>
+</div>
+
+<div class="overlay hidden" id="agentDialog">
+	<div class="dialog">
+		<h2 id="agentDialogTitle">新建代理</h2>
+		<input id="agentName" placeholder="名字，比如 Review Agent" autocomplete="off" spellcheck="false">
+		<textarea class="short" id="agentDesc" placeholder="写给如心看：它是做什么的，什么时候该找它"></textarea>
+		<div class="pick"><div class="pick-head">能做的事<span>点一下选上或取消</span></div><div class="tools" id="agentTools"></div></div>
+		<label class="parallel-row" id="agentParallelRow" title="默认排队：会写文件、跑命令的代理一次只跑一个。确认它不会和其他代理碰同一批文件、共用同一个构建或安装目录时才打开">
+			<input type="checkbox" id="agentParallel">
+			<span>允许并行执行<span>不和别的会写文件、跑命令的代理排队，可以同时干活</span></span>
+		</label>
+		<div class="pick"><div class="pick-head">技能</div><div class="tools pick-scroll" id="agentSkills"></div></div>
+		<div class="pick"><div class="pick-head">MCP 工具<span>只列出打开着的服务和工具</span></div><div class="pick-scroll" id="agentMcp"></div></div>
+		<div class="found" id="agentFound"></div>
+		<div class="actions"><button id="agentCancel">取消</button><button class="primary" id="agentSave">保存</button></div>
+	</div>
+</div>
+
+<div class="overlay hidden" id="skillDialog">
+	<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="skillDialogTitle">
+		<h2 id="skillDialogTitle">新建技能</h2>
+		<div class="sub">写清楚它是做什么的、什么时候用，如心会在合适的时候读它的内容照着做。</div>
+		<input id="skillName" placeholder="名字，比如 weekly-report" autocomplete="off" spellcheck="false">
+		<input id="skillDesc" placeholder="一句话说明：做什么、什么时候用" autocomplete="off">
+		<textarea id="skillBody" spellcheck="false" placeholder="具体怎么做，Markdown 格式"></textarea>
+		<div class="found" id="skillFound"></div>
+		<div class="actions"><button id="skillCancel">取消</button><button class="primary" id="skillSave">保存</button></div>
+	</div>
+</div>
+
+<div class="overlay hidden" id="reminderDialog">
+	<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="reminderDialogTitle">
+		<h2 id="reminderDialogTitle">新建提醒</h2>
+		<textarea id="reminderText" spellcheck="false" placeholder="要提醒什么，比如：提醒我把周报发给组长"></textarea>
+		<div class="reminder-row">
+			<select id="reminderRepeat" aria-label="是否循环">
+				<option value="once">只一次</option>
+				<option value="daily">每天</option>
+				<option value="weekly">每周</option>
+				<option value="monthly">每月</option>
+			</select>
+		</div>
+		<div class="reminder-row" id="reminderOnceRow">
+			<input type="datetime-local" id="reminderAt" aria-label="提醒时间">
+		</div>
+		<div class="reminder-row hidden" id="reminderLoopRow">
+			<select id="reminderWeekday" aria-label="周几" class="hidden"></select>
+			<select id="reminderMonthDay" aria-label="几号" class="hidden"></select>
+			<input type="time" id="reminderTime" value="09:00" aria-label="几点几分">
+		</div>
+		<div class="found" id="reminderFound"></div>
+		<div class="actions"><button id="reminderCancel">取消</button><button class="primary" id="reminderSave">保存</button></div>
+	</div>
+</div>
+
+<script src="/vendor/highlight.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+if (params.get("t")) {
+	sessionStorage.setItem("serene-token", params.get("t"));
+	history.replaceState(null, "", "/");
+}
+const token = sessionStorage.getItem("serene-token") || "";
+const ui = {
+	/** The reply being streamed: its text so far and its bubbles. */
+	streaming: null, busy: false, approvals: new Map(),
+	// What 如心 is doing, as the server words it; renderStatus() decides what the status line shows.
+	activity: "在线", offline: false,
+	/** From /api/state: whether a connection is saved and the chat is running. */
+	configured: false, ready: false, saved: null,
+	/** From /api/check: the endpoint the key was checked against, and its models. */
+	checked: null, chosen: "",
+	trust: 1,
+	/** Folders 如心 keeps in focus, from the server; files waiting for the next message, kept only in this page. */
+	focus: [], attachments: [],
+	/** Where the oldest loaded chat line sits in the full history; 0 once everything is loaded. */
+	historyStart: 0, loadingOlder: false,
+	/** historyStart as the chat was opened, with only the newest lines: where ↓ puts it back. */
+	newestStart: 0,
+	/** Bumped by every loadState(), so older lines asked for before it are dropped. */
+	historyGen: 0,
+	/** The tasks of 如心's agents, newest first. */
+	tasks: [],
+	/** The task whose chat is shown instead of the main one, or null; its status line; who does its actions. */
+	view: null, viewTask: null, viewStatus: "", actor: "如心",
+};
+
+/** Messages to the macOS app (mac/Sources/ChatWindowController.swift); in a browser there is no one to tell. */
+const shell = window.webkit?.messageHandlers?.serene;
+function tellShell(message) {
+	return shell ? shell.postMessage(message) : Promise.resolve();
+}
+
+/** The page's current layout; the macOS window is landscape for setup and tall for the chat. */
+let layout = null;
+let switching = Promise.resolve();
+const FADE_OUT_MS = 200;
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+/**
+ * Waits until the page has laid out at the window's new size: WebKit resizes the page in another process,
+ * and content shown before that would appear at the old size for a frame, then jump.
+ */
+async function settleAt(size) {
+	const deadline = performance.now() + 300;
+	const fits = () => !size || (Math.abs(innerWidth - size.width) <= 1 && Math.abs(innerHeight - size.height) <= 1);
+	while (!fits() && performance.now() < deadline) await nextFrame();
+	// One frame to lay out, one to paint.
+	await nextFrame();
+	await nextFrame();
+}
+
+/**
+ * Shows `mode` through `show`. When the window has to change size, everything fades out first,
+ * the window resizes, and only then does the new step fade in.
+ */
+function switchTo(mode, show) {
+	switching = switching.then(async () => {
+		if (shell && layout !== null && layout !== mode) {
+			document.body.classList.add("leaving");
+			await new Promise((resolve) => setTimeout(resolve, FADE_OUT_MS));
+			const size = await tellShell({ type: "layout", mode }).catch(() => null);
+			await settleAt(size);
+			show();
+			// The new elements bring their own fade-in; the body itself comes back at once.
+			document.body.style.transition = "none";
+			document.body.classList.remove("leaving");
+			void document.body.offsetWidth;
+			document.body.style.transition = "";
+		} else {
+			if (shell && layout === null) await tellShell({ type: "layout", mode }).catch(() => {});
+			show();
+		}
+		layout = mode;
+	});
+	return switching;
+}
+
+async function api(path, body) {
+	const res = await fetch(path, {
+		method: body === undefined ? "GET" : "POST",
+		headers: { "content-type": "application/json", "x-serene-token": token },
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`);
+	return data;
+}
+
+/** Shows elements with the fade-in; hides the rest. */
+function reveal(...els) {
+	for (const el of els) {
+		el.classList.remove("hidden", "fade");
+		void el.offsetWidth; // restarts the animation
+		el.classList.add("fade");
+	}
+}
+function conceal(...els) {
+	for (const el of els) el.classList.add("hidden");
+}
+
+function setHint(id, text, kind) {
+	const el = $(id);
+	el.textContent = text || "";
+	el.className = "hint" + (kind ? " " + kind : "");
+	if (text) reveal(el);
+}
+
+// ---- Setup ----
+
+function enterSetup() {
+	return switchTo("setup", () => {
+		conceal($("header"), $("chat"), $("footer"));
+		reveal($("setup"), $("setupTitle"));
+		showKeyStep();
+	});
+}
+
+// The tabs jump between settings pages; on the very first setup there is nothing to jump to yet.
+function renderTabs(page) {
+	const tabs = $("setupTabs");
+	if (!ui.ready) return conceal(tabs);
+	if (tabs.classList.contains("hidden")) reveal(tabs);
+	for (const button of tabs.children) button.classList.toggle("current", button.dataset.page === page);
+}
+
+// Each page asks its own question; the connection and model pages keep the first-setup title.
+function setTitle(text) {
+	const title = $("setupTitle");
+	if (title.textContent === text) return;
+	title.textContent = text;
+	reveal(title);
+}
+
+function showKeyStep() {
+	conceal($("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	setTitle("注入灵魂");
+	// "下一步" walks the first setup; entering settings from the chat is about changing this one thing.
+	$("keyNext").textContent = ui.ready ? "开始连接" : "下一步";
+	if (ui.saved) {
+		$("baseUrl").value = $("baseUrl").value || ui.saved.baseUrl;
+		$("apiKey").placeholder = `不改就留空（${ui.saved.apiKey}）`;
+	}
+	setHint("keyHint", "");
+	reveal($("stepKey"));
+	$("backBtn").classList.toggle("hidden", !ui.ready);
+	if (ui.ready) reveal($("backBtn"));
+	renderTabs("key");
+	$("baseUrl").focus();
+}
+
+function showModelStep() {
+	conceal($("stepKey"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	setTitle("注入灵魂");
+	// Same distinction as the key step: the first setup walks on, a settings visit just confirms the choice.
+	$("modelNext").textContent = ui.ready ? "确认" : "下一步";
+	renderTabs("model");
+	const models = ui.checked.models;
+	const current = ui.saved?.model || "";
+	setHint("modelHint", "");
+	if (models.length > 0) {
+		conceal($("modelInput"));
+		ui.chosen = models.includes(current) ? current : models[0];
+		$("modelFilter").value = "";
+		renderModels();
+		if (models.length > 8) reveal($("modelFilter")); else conceal($("modelFilter"));
+		reveal($("stepModel"), $("modelList"));
+		$("modelList").querySelector(".chosen")?.scrollIntoView({ block: "nearest" });
+		(models.length > 8 ? $("modelFilter") : $("modelNext")).focus();
+	} else {
+		// Only when the endpoint lists nothing does a free-form name make sense.
+		conceal($("modelFilter"), $("modelList"));
+		$("modelInput").value = current;
+		reveal($("stepModel"), $("modelInput"));
+		$("modelInput").focus();
+	}
+	reveal($("backBtn"));
+}
+
+function renderModels() {
+	const query = $("modelFilter").value.trim().toLowerCase();
+	const list = $("modelList");
+	list.replaceChildren();
+	for (const id of ui.checked.models) {
+		if (query && !id.toLowerCase().includes(query)) continue;
+		const item = document.createElement("button");
+		item.textContent = id;
+		item.title = id;
+		if (id === ui.chosen) item.className = "chosen";
+		item.onclick = () => {
+			ui.chosen = id;
+			for (const other of list.children) other.classList.toggle("chosen", other === item);
+		};
+		item.ondblclick = () => finishSetup();
+		list.appendChild(item);
+	}
+}
+
+const TRUST_LEVELS = [
+	{ name: "拘谨", text: "只要是你的东西，我都会先问你" },
+	{ name: "小心", text: "我可以随便看你的东西，但动手之前先问你。" },
+	{ name: "放心", text: "我可以修改你的东西，但执行命令还是会征得你的同意。" },
+	{ name: "放手", text: "太棒了，你现在完全信任我！但真正危险的操作我还是会让你确认。" },
+];
+
+function showTrustStep() {
+	conceal($("stepKey"), $("stepModel"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	setTitle("你相信我吗");
+	$("trustRange").value = String(ui.trust);
+	renderTrust(ui.trust);
+	setHint("trustHint", "危险操作在哪一档都会先问你");
+	reveal($("stepTrust"), $("backBtn"));
+	renderTabs("trust");
+	$("trustRange").focus();
+}
+
+function renderTrust(level) {
+	$("trustName").textContent = TRUST_LEVELS[level].name;
+	$("trustText").textContent = TRUST_LEVELS[level].text;
+	[...$("trustTicks").children].forEach((tick, i) => tick.classList.toggle("current", i === level));
+}
+
+async function saveTrust() {
+	const level = Number($("trustRange").value);
+	try {
+		await api("/api/trust", { level });
+		ui.trust = level;
+		setHint("trustHint", "改好了，下一步操作就按这一档来");
+	} catch (error) {
+		$("trustRange").value = String(ui.trust);
+		renderTrust(ui.trust);
+		setHint("trustHint", error.message, "error");
+	}
+}
+
+// From the tabs: the model list needs a check first, made with the saved address and key.
+async function jumpToModel() {
+	if (ui.checked) return showModelStep();
+	showKeyStep();
+	setHint("keyHint", "读一下模型列表…");
+	try {
+		const found = await api("/api/check", { baseUrl: ui.saved.baseUrl, apiKey: "" });
+		ui.checked = { ...found, rawUrl: ui.saved.baseUrl, apiKey: "" };
+		showModelStep();
+	} catch (error) {
+		setHint("keyHint", error.message, "error");
+	}
+}
+
+async function checkKey() {
+	const button = $("keyNext");
+	button.disabled = true;
+	setHint("keyHint", "看看通不通…");
+	try {
+		const baseUrl = $("baseUrl").value.trim();
+		const apiKey = $("apiKey").value.trim();
+		const found = await api("/api/check", { baseUrl, apiKey });
+		ui.checked = { ...found, rawUrl: baseUrl, apiKey };
+		showModelStep();
+	} catch (error) {
+		setHint("keyHint", error.message, "error");
+	} finally {
+		button.disabled = false;
+	}
+}
+
+async function finishSetup() {
+	const listed = ui.checked.models.length > 0;
+	const model = listed ? ui.chosen : $("modelInput").value.trim();
+	if (!model) return setHint("modelHint", listed ? "选一个吧" : "填个模型名吧", "error");
+	const button = $("modelNext");
+	button.disabled = true;
+	setHint("modelHint", listed ? "注入中…" : "试一下这个模型…");
+	try {
+		await api("/api/setup", {
+			// A listed model comes with the protocol and base URL that listed it; a typed one is probed by the server.
+			baseUrl: listed ? ui.checked.baseUrl : ui.checked.rawUrl,
+			apiKey: ui.checked.apiKey,
+			model,
+			protocol: listed ? ui.checked.protocol : "",
+			contextWindow: listed ? ui.checked.windows?.[model] : undefined,
+		});
+		$("apiKey").value = "";
+		await loadState();
+	} catch (error) {
+		setHint("modelHint", error.message, "error");
+	} finally {
+		button.disabled = false;
+	}
+}
+
+// ---- Chat ----
+
+function enterChat() {
+	return switchTo("chat", () => {
+		conceal($("setup"));
+		reveal($("header"), $("chat"), $("footer"));
+		scrollDown();
+		$("input").focus();
+	});
+}
+
+/**
+ * The entrance animation class for a new chat element, with its leading space; none while the page is hidden.
+ * WebKit pauses animations of a hidden page (the window behind another app's, say a browser 如心 opened) at their
+ * first frame, so a line added then would stay transparent and leave a blank gap after the window shows again.
+ */
+function entering(name) {
+	return document.visibilityState === "hidden" ? "" : " " + name;
+}
+
+// Lines that were still fading or popping in when the page got hidden are shown as they are once it is back.
+document.addEventListener("visibilitychange", () => {
+	if (document.visibilityState === "hidden") return;
+	for (const node of document.querySelectorAll("#chat .fade, #chat .pop")) node.classList.remove("fade", "pop");
+});
+
+/** While older lines are being rendered, a detached box they go into before they are put above the chat. */
+let olderSink = null;
+
+/** Where new chat elements go. */
+function chatBox() {
+	return olderSink ?? $("chat");
+}
+
+function scrollDown() {
+	if (olderSink) return;
+	const chat = $("chat");
+	chat.scrollTop = chat.scrollHeight;
+}
+
+/** A bubble you send pops in; lines from the history are just there (the chat fades in as a whole). */
+function addLine(role, text, animate = true) {
+	const el = document.createElement("div");
+	el.className = "msg " + role + (animate ? entering("pop") : "");
+	el.textContent = text;
+	chatBox().appendChild(el);
+	scrollDown();
+	return el;
+}
+
+// ---- 如心's replies ----
+// Chat is split into bubbles at blank lines, like someone sending several short messages; a report (headings, tables,
+// several lists) goes into one wider card. A small Markdown subset is rendered: paragraphs, lists, quotes, headings,
+// tables, code, bold, italics and http(s) links.
+// Everything goes in through textContent, so a reply can never inject HTML.
+
+const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
+const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+
+function closesFence(line, fence) {
+	const trimmed = line.trim();
+	return trimmed.startsWith(fence) && /^[`~]+$/.test(trimmed);
+}
+
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const HEADING = /^\s*(#{1,6})\s+(.*)$/;
+// A last paragraph this short after a report is her closing line ("要我接着改吗"), a bubble of its own.
+const CLOSING_CHARS = 40;
+
+/** The paragraphs of a reply. A code block stays whole even across blank lines, a list stays whole even when its
+ * items are spaced out, and a line ending in a colon ("其他几处：") stays with the list or code under it. */
+function replyBlocks(text) {
+	const blocks = [];
+	let current = [];
+	let fence = null;
+	const flush = () => {
+		if (current.length) blocks.push(current.join("\n"));
+		current = [];
+	};
+	for (const line of text.replace(/\r\n?/g, "\n").split("\n")) {
+		if (fence) {
+			current.push(line);
+			if (closesFence(line, fence)) fence = null;
+			continue;
+		}
+		const open = line.match(FENCE_OPEN);
+		if (open) fence = open[1];
+		if (line.trim() === "") flush();
+		else current.push(line);
+	}
+	flush();
+	const merged = [];
+	for (const block of blocks) {
+		const prev = merged.at(-1);
+		const startsList = LIST_ITEM.test(block.split("\n")[0]);
+		const leadsIn = prev !== undefined && /[:：]\s*$/.test(prev) && (startsList || FENCE_OPEN.test(block));
+		const continuesList = prev !== undefined && startsList && LIST_ITEM.test(prev.split("\n").at(-1));
+		if (leadsIn || continuesList) merged[merged.length - 1] = prev + "\n" + block;
+		else merged.push(block);
+	}
+	return merged;
+}
+
+/** What makes a paragraph part of a report rather than chat: a heading, a table, or a list of three or more items. */
+function blockShape(block) {
+	const lines = block.split("\n");
+	const heading = lines.some((line) => HEADING.test(line));
+	const table = lines.some((line, i) => TABLE_ROW.test(line) && TABLE_RULE.test(lines[i + 1] ?? ""));
+	const items = lines.filter((line) => LIST_ITEM.test(line)).length;
+	return { heading, table, structured: heading || table || items >= 3 };
+}
+
+/**
+ * The bubbles of a reply, as { text, report }. Chat is one bubble per paragraph, like several short messages.
+ * A report (it has headings or tables, or several lists) goes into one card: from its first heading, table or long
+ * list to its last one, or to the end once it has a heading, since a section's text follows it. A short sentence
+ * before it, and once the reply is complete a short one after it, stay bubbles of their own.
+ */
+function splitReply(text, complete = true) {
+	const blocks = replyBlocks(text);
+	const shapes = blocks.map(blockShape);
+	const first = shapes.findIndex((shape) => shape.structured);
+	if (first < 0) return blocks.map((block) => ({ text: block, report: false }));
+	let last = shapes.findLastIndex((shape) => shape.structured);
+	if (shapes.some((shape) => shape.heading)) {
+		last = blocks.length - 1;
+		const tail = blocks[last];
+		if (complete && last > first && !shapes[last].structured && !tail.includes("\n") && tail.length <= CLOSING_CHARS) last--;
+	}
+	const span = shapes.slice(first, last + 1);
+	// One list on its own is still chat; it takes a card only with headings, a table, or more of it.
+	const report = span.some((shape) => shape.heading || shape.table) || last > first;
+	if (!report) return blocks.map((block) => ({ text: block, report: false }));
+	return [
+		...blocks.slice(0, first).map((block) => ({ text: block, report: false })),
+		{ text: blocks.slice(first, last + 1).join("\n\n"), report: true },
+		...blocks.slice(last + 1).map((block) => ({ text: block, report: false })),
+	];
+}
+
+const INLINE = /`([^`\n]+)`|\*\*([^*\n]+?)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(?<![*\w])\*([^*\s][^*\n]*?)\*(?![*\w])/g;
+
+function renderInline(text, parent) {
+	let last = 0;
+	for (const m of text.matchAll(INLINE)) {
+		parent.append(text.slice(last, m.index));
+		if (m[1] !== undefined) {
+			const code = document.createElement("code");
+			code.textContent = m[1];
+			parent.append(code);
+		} else if (m[2] !== undefined) {
+			const strong = document.createElement("strong");
+			renderInline(m[2], strong);
+			parent.append(strong);
+		} else if (m[3] !== undefined) {
+			// The macOS app opens links to other origins in the default browser; a browser opens a new tab.
+			const link = document.createElement("a");
+			link.href = m[4];
+			link.target = "_blank";
+			link.rel = "noopener noreferrer";
+			link.textContent = m[3];
+			parent.append(link);
+		} else {
+			const em = document.createElement("em");
+			renderInline(m[5], em);
+			parent.append(em);
+		}
+		last = m.index + m[0].length;
+	}
+	parent.append(text.slice(last));
+}
+
+function startsBlock(line) {
+	return FENCE_OPEN.test(line) || LIST_ITEM.test(line) || HEADING.test(line) || /^\s*>/.test(line) || RULE.test(line) || TABLE_ROW.test(line);
+}
+
+/** "| a | b |" into its cells; pipes inside `code` stay. */
+function tableCells(line) {
+	const cells = [];
+	let cell = "";
+	let code = false;
+	const body = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+	for (const ch of body) {
+		if (ch === "`") code = !code;
+		if (ch === "|" && !code) {
+			cells.push(cell.trim());
+			cell = "";
+		} else cell += ch;
+	}
+	cells.push(cell.trim());
+	return cells;
+}
+
+function renderTable(rows, el) {
+	const wrap = document.createElement("div");
+	wrap.className = "table-wrap";
+	const table = document.createElement("table");
+	const aligns = tableCells(rows[1]).map((cell) => (/^:-+:$/.test(cell) ? "center" : /-+:$/.test(cell) ? "right" : ""));
+	const width = tableCells(rows[0]).length;
+	const row = (line, tag) => {
+		const tr = document.createElement("tr");
+		const cells = tableCells(line);
+		for (let c = 0; c < width; c++) {
+			const td = document.createElement(tag);
+			if (aligns[c]) td.style.textAlign = aligns[c];
+			renderInline(cells[c] ?? "", td);
+			tr.append(td);
+		}
+		return tr;
+	};
+	const head = document.createElement("thead");
+	head.append(row(rows[0], "th"));
+	const body = document.createElement("tbody");
+	for (const line of rows.slice(2)) body.append(row(line, "td"));
+	table.append(head, body);
+	wrap.append(table);
+	el.append(wrap);
+}
+
+/** A fenced code block: a bar with the language and a copy button, then the code. It is highlighted only once
+ * the fence has closed, so a block still streaming in is not re-highlighted on every token. */
+function codeBlock(text, lang, closed) {
+	const wrap = document.createElement("div");
+	wrap.className = "code-block";
+	const head = document.createElement("div");
+	head.className = "code-head";
+	const label = document.createElement("span");
+	label.textContent = lang || "代码";
+	const copy = document.createElement("button");
+	copy.type = "button";
+	copy.className = "code-copy";
+	copy.textContent = "复制";
+	copy.addEventListener("click", () => copyCode(text, copy));
+	head.append(label, copy);
+	const pre = document.createElement("pre");
+	const code = document.createElement("code");
+	const language = lang.toLowerCase();
+	if (closed && window.hljs && language && hljs.getLanguage(language)) {
+		// The one place a reply reaches innerHTML: highlight.js escapes the code and adds only its own <span> tags.
+		code.innerHTML = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+	} else {
+		code.textContent = text;
+	}
+	pre.append(code);
+	wrap.append(head, pre);
+	return wrap;
+}
+
+async function copyCode(text, button) {
+	let ok = false;
+	try {
+		await navigator.clipboard.writeText(text);
+		ok = true;
+	} catch {
+		const area = document.createElement("textarea");
+		area.value = text;
+		area.style.cssText = "position:fixed;opacity:0";
+		document.body.append(area);
+		area.select();
+		ok = document.execCommand("copy");
+		area.remove();
+	}
+	button.textContent = ok ? "已复制" : "复制失败";
+	button.classList.toggle("done", ok);
+	clearTimeout(button.reset);
+	button.reset = setTimeout(() => {
+		button.textContent = "复制";
+		button.classList.remove("done");
+	}, 1500);
+}
+
+/** Renders one bubble's text into el. */
+function renderMarkdown(text, el) {
+	el.replaceChildren();
+	const lines = text.split("\n");
+	let i = 0;
+	while (i < lines.length) {
+		const line = lines[i];
+		if (line.trim() === "" || RULE.test(line)) {
+			i++;
+			continue;
+		}
+		const open = line.match(FENCE_OPEN);
+		if (open) {
+			const body = [];
+			i++;
+			while (i < lines.length && !closesFence(lines[i], open[1])) body.push(lines[i++]);
+			const closed = i < lines.length;
+			i++;
+			el.append(codeBlock(body.join("\n"), open[2], closed));
+			continue;
+		}
+		const heading = line.match(HEADING);
+		if (heading) {
+			const h = document.createElement("div");
+			h.className = "h h" + Math.min(heading[1].length, 3);
+			renderInline(heading[2], h);
+			el.append(h);
+			i++;
+			continue;
+		}
+		if (TABLE_ROW.test(line) && TABLE_RULE.test(lines[i + 1] ?? "")) {
+			const rows = [line, lines[i + 1]];
+			i += 2;
+			while (i < lines.length && TABLE_ROW.test(lines[i])) rows.push(lines[i++]);
+			renderTable(rows, el);
+			continue;
+		}
+		const item = line.match(LIST_ITEM);
+		if (item) {
+			const ordered = /\d/.test(item[1]);
+			const list = document.createElement(ordered ? "ol" : "ul");
+			if (ordered) list.start = parseInt(item[1], 10);
+			while (i < lines.length) {
+				const m = lines[i].match(LIST_ITEM);
+				if (m && /\d/.test(m[1]) === ordered) {
+					const li = document.createElement("li");
+					renderInline(m[2], li);
+					list.append(li);
+				} else if (!m && /^\s+\S/.test(lines[i]) && !startsBlock(lines[i])) {
+					// An indented line continues the item above it.
+					list.lastChild.append(document.createElement("br"));
+					renderInline(lines[i].trim(), list.lastChild);
+				} else break;
+				i++;
+			}
+			el.append(list);
+			continue;
+		}
+		if (/^\s*>/.test(line)) {
+			const quote = document.createElement("blockquote");
+			let first = true;
+			while (i < lines.length && /^\s*>/.test(lines[i])) {
+				if (!first) quote.append(document.createElement("br"));
+				renderInline(lines[i].replace(/^\s*>\s?/, ""), quote);
+				first = false;
+				i++;
+			}
+			el.append(quote);
+			continue;
+		}
+		const p = document.createElement("p");
+		renderInline(lines[i++], p);
+		while (i < lines.length && lines[i].trim() !== "" && !startsBlock(lines[i])) {
+			p.append(document.createElement("br"));
+			renderInline(lines[i++], p);
+		}
+		el.append(p);
+	}
+}
+
+// When 如心 sends several bubbles in a row, each pops at least this long after the one before it.
+const BUBBLE_GAP_MS = 500;
+let nextBubbleAt = 0;
+
+/** Pops a new bubble of hers; when the one before it popped less than BUBBLE_GAP_MS ago, this one waits its turn.
+ * While it waits it takes no room in the chat (so no blank gap shows), but streaming text still goes into it. */
+function popReplyBubble(el) {
+	const now = performance.now();
+	const delay = Math.max(0, nextBubbleAt - now);
+	nextBubbleAt = now + delay + BUBBLE_GAP_MS;
+	if (delay < 16) {
+		if (entering("pop")) el.classList.add("pop");
+		return;
+	}
+	el.classList.add("queued");
+	setTimeout(() => {
+		el.classList.remove("queued");
+		if (entering("pop")) el.classList.add("pop");
+		scrollDown();
+	}, delay);
+}
+
+/**
+ * Shows a reply as its bubbles, reusing the elements in `bubbles` (and returning the list). A streaming reply calls
+ * this on every delta: only a bubble whose text changed is rendered again, and the last one shows the typing cursor.
+ * New bubbles go right after the reply's last one, so a message sent meanwhile does not split the reply.
+ */
+function showReply(text, bubbles, typing, animate = true) {
+	const parts = splitReply(text, !typing);
+	parts.forEach(({ text: part, report }, i) => {
+		let el = bubbles[i];
+		if (!el) {
+			el = document.createElement("div");
+			el.className = "msg serene";
+			if (animate) popReplyBubble(el);
+			const previous = bubbles.at(-1);
+			if (previous) previous.after(el);
+			else chatBox().append(el);
+			bubbles.push(el);
+		}
+		el.classList.toggle("report", report);
+		if (el.dataset.text !== part) {
+			el.dataset.text = part;
+			renderMarkdown(part, el);
+		}
+		el.classList.toggle("typing", typing && i === parts.length - 1);
+	});
+	for (const el of bubbles.splice(parts.length)) el.remove();
+	scrollDown();
+	return bubbles;
+}
+
+// ---- tool runs: three or more tool notes fold into one line of counts when 如心 next speaks ----
+
+// At least this many tool notes in a row (of hers, without a bubble in between) get folded.
+const FOLD_ACTIONS_AT = 3;
+
+// True of one chat line that is a tool note of hers: an action or bash line.
+function isToolNote(node) {
+	return node instanceof Element && node.classList.contains("note") && node.actor === "如心" && (node.classList.contains("action") || node.classList.contains("bash"));
+}
+
+/** The trailing run of tool notes at the end of the chat, from her and nothing in between. */
+function trailingToolRun() {
+	const chat = chatBox();
+	const run = [];
+	for (let node = chat.lastElementChild; node; node = node.previousElementSibling) {
+		if (isToolNote(node)) run.unshift(node);
+		else break;
+	}
+	return run;
+}
+
+/**
+ * 如心's next words are coming: a run of three or more tool notes folds into one line of counts ("读取了 3 次文件、
+ * 修改了 2 次、用了 2 次其它工具"), with a collapse animation. The line is a toggle: click to show the notes
+ * again, click once more to tuck them back.
+ */
+function tuckToolRun() {
+	if (olderSink) return;
+	const run = trailingToolRun();
+	if (run.length < FOLD_ACTIONS_AT) return;
+	tuckBox(run, true);
+	scrollDown();
+}
+
+/**
+ * The fold of one run: the line of counts comes first, the notes live in one box below it that stays in the chat;
+ * clicking the line toggles the box in and out. `animated` folds with the collapse animation as she speaks;
+ * without it the box starts hidden (a history reload).
+ */
+function tuckBox(run, animated = false) {
+	const line = el("button", "note fold-line");
+	const name = el("b", "", "如心 ");
+	const chev = el("span", "chev", "›");
+	line.append(name, ` ${foldCounts(run)}`, chev);
+	line.title = "点一下展开或收起";
+	const box = el("div", "tool-run");
+	// The line goes where the notes were, the box under it; only then do the notes move inside the box.
+	run[run.length - 1].after(line);
+	line.after(box);
+	// The notes always start tucked in: folding away with the animation as she speaks, or hidden at once on a reload.
+	let tucked = true;
+	// Guards a hide that is still animating or still queued: a click that shows the box again must not be undone.
+	let hiding = null;
+	const show = () => {
+		hiding = null;
+		box.hidden = false;
+		box.classList.remove("tucking");
+		box.style.maxHeight = "";
+	};
+	const hide = (animate) => {
+		const token = (hiding = {});
+		if (animate) {
+			box.classList.remove("tucking");
+			box.hidden = false;
+			box.style.maxHeight = Math.max(140, box.scrollHeight) + "px";
+			requestAnimationFrame(() => {
+				if (token !== hiding) return;
+				box.classList.add("tucking");
+				box.style.maxHeight = "0px";
+				removeWhenSettled(box, () => token === hiding);
+			});
+		} else {
+			box.hidden = true;
+		}
+	};
+	line.onclick = () => {
+		tucked = !tucked;
+		line.classList.toggle("open", !tucked);
+		tucked ? hide(true) : show();
+	};
+	// The box is placed; the notes move into it now that its spot is taken.
+	box.replaceChildren(...run);
+	if (animated) {
+		line.classList.add("fade");
+		hide(true);
+	} else box.hidden = true;
+	return line;
+}
+
+/** Takes the box down to hidden once its collapse has settled; the timer is the backstop for a hidden window.
+ * `stillHiding` is asked before hiding: false means the fold was opened again while it was settling. */
+function removeWhenSettled(box, stillHiding = () => true) {
+	let done = false;
+	const onEnd = (event) => { if (event.propertyName === "max-height") finish(); };
+	const finish = () => {
+		if (done) return;
+		done = true;
+		box.removeEventListener("transitionend", onEnd);
+		if (stillHiding()) {
+			box.hidden = true;
+			box.classList.remove("tucking");
+			box.style.maxHeight = "";
+		}
+	};
+	// opacity ends before max-height, and a transitionend for it must not spend this listener.
+	box.addEventListener("transitionend", onEnd);
+	setTimeout(finish, 450);
+}
+
+/** One line of counts from the notes in a run, by how many calls they stand for; a kind with none is left out. */
+function foldCounts(run) {
+	let reads = 0;
+	let edits = 0;
+	let other = 0;
+	for (const note of run) {
+		// A joined note ("读取了 a.md、b.md 等 5 个") stands for that many calls.
+		const times = note.classList.contains("bash") ? 1 : Math.max(1, note.actionTargets?.length ?? 1);
+		if (note.classList.contains("bash")) other += times;
+		else if (note.actionVerb === "读取了" || note.actionVerb === "阅读了") reads += times;
+		else if (note.actionVerb === "修改了" || note.actionVerb === "写入了") edits += times;
+		else other += times;
+	}
+	const parts = [];
+	if (reads) parts.push(`读取了 ${reads} 次文件`);
+	if (edits) parts.push(`修改了 ${edits} 次文件`);
+	if (other) parts.push(`用了 ${other} 次其它工具`);
+	return parts.join("、");
+}
+
+// Consecutive lines with one of these verbs join: "如心 读取了 a.md、b.md 等 5 个".
+const JOINED_VERBS = new Set(["读取了", "修改了", "写入了", "查看了目录"]);
+const JOINED_SHOWN = 3;
+
+/** "如心 读取了 notes.md"; hovering shows the full path or command. Waits for her bubbles still queued above it. */
+function addAction(action, animate = true) {
+	const chat = chatBox();
+	const last = chat.lastElementChild;
+	if (last?.actionVerb === action.verb && last.actor === ui.actor && JOINED_VERBS.has(action.verb)) {
+		if (!last.actionTargets.includes(action.target)) last.actionTargets.push(action.target);
+		if (action.detail && !last.actionDetails.includes(action.detail)) last.actionDetails.push(action.detail);
+		renderAction(last);
+		return;
+	}
+	const el = document.createElement("div");
+	el.className = "note action" + (animate ? entering("fade") : "");
+	el.actionVerb = action.verb;
+	el.actor = ui.actor;
+	el.actionTargets = [action.target];
+	el.actionDetails = action.detail ? [action.detail] : [];
+	renderAction(el);
+	chat.appendChild(el);
+	// The newest bubble of hers pops at nextBubbleAt - BUBBLE_GAP_MS; this line shows right after it.
+	const wait = animate ? nextBubbleAt - BUBBLE_GAP_MS - performance.now() : 0;
+	if (wait > 16) {
+		el.classList.add("queued");
+		setTimeout(() => { el.classList.remove("queued"); scrollDown(); }, wait);
+	}
+	scrollDown();
+}
+
+function renderAction(el) {
+	const targets = el.actionTargets;
+	const shown = targets.slice(0, JOINED_SHOWN).join("、") + (targets.length > JOINED_SHOWN ? ` 等 ${targets.length} 个` : "");
+	const name = document.createElement("b");
+	name.textContent = el.actor ?? "如心";
+	el.replaceChildren(name, ` ${el.actionVerb} ${shown}`);
+	el.title = el.actionDetails.join("\n");
+}
+
+// ---- bash runs: the line that opens into a command, its output and its clock ----
+
+/** Live bash cards by run id; a run that has ended and left the screen forgets its timer. */
+const bashCards = new Map();
+
+/** Shows or updates one bash run: a quiet line while closed, the command and output when opened. */
+function addBash(run, animate = true) {
+	const chat = chatBox();
+	// A run can already have its line: one from the history, kept alive by the events that follow.
+	let el = bashCards.get(run.id)?.el ?? [...chat.querySelectorAll(".note.bash")].find((n) => n.run && n.run.id === run.id);
+	let entry = el ? bashCards.get(run.id) : undefined;
+	if (!el) {
+		el = document.createElement("div");
+		el.className = "note action bash" + (animate ? entering("fade") : "");
+		chat.appendChild(el);
+	}
+	if (!entry) {
+		entry = { el, timer: null };
+		bashCards.set(run.id, entry);
+	}
+	el.run = run;
+	el.actor = ui.actor;
+	if (!el.querySelector(".head")) {
+		const head = document.createElement("span");
+		head.className = "head";
+		const chev = document.createElement("span");
+		chev.className = "chev";
+		chev.textContent = "›";
+		el.append(head, chev);
+		el.onclick = () => {
+			el.classList.toggle("open");
+			renderBash(el);
+		};
+	}
+	renderBash(el);
+	scrollDown();
+}
+
+/** Redraws one card's line and its open detail from the run it holds. */
+function renderBash(el) {
+	const run = el.run;
+	const head = el.querySelector(".head");
+	const short = run.command.length > 60 ? run.command.slice(0, 60) + "…" : run.command;
+	const state = bashState(run);
+	const line = document.createElement("b");
+	line.textContent = (el.actor ?? "如心") + " 执行了 ";
+	const what = document.createElement("span");
+	what.textContent = short || "一条命令";
+	const tail = document.createElement("span");
+	tail.className = "state" + (state.bad ? " bad" : "");
+	tail.textContent = state.text;
+	head.replaceChildren(line, what, tail);
+	el.title = run.command;
+
+	let card = el.querySelector(".bash-card");
+	if (!el.classList.contains("open")) {
+		if (card) card.remove();
+		stopBashTimer(el.run.id);
+		return;
+	}
+	if (!card) {
+		card = document.createElement("div");
+		card.className = "bash-card";
+		card.onclick = (e) => e.stopPropagation();
+		el.appendChild(card);
+	}
+	const cmd = card.querySelector(".cmd") ?? card.appendChild(document.createElement("div"));
+	cmd.className = "cmd";
+	cmd.textContent = run.command;
+	const out = card.querySelector(".out") ?? card.appendChild(document.createElement("div"));
+	out.className = "out";
+	out.textContent = run.output || "（还没有输出）";
+	const meta = card.querySelector(".meta") ?? card.appendChild(document.createElement("div"));
+	meta.className = "meta";
+	const time = document.createElement("span");
+	time.textContent = `已运行 ${elapsed(run)}`;
+	const result = document.createElement("span");
+	result.className = state.bad ? "result-bad" : "";
+	result.textContent = state.result ?? "";
+	meta.replaceChildren(time, result);
+	startBashTimer(el);
+	// Keep the newest output in view when it grows while the card is open.
+	out.scrollTop = out.scrollHeight;
+}
+
+/** One run's state words: the middle of the line, and the right side of the open card. */
+function bashState(run) {
+	if (!run.endedAt) return { text: " · 在跑", bad: false, result: "" };
+	if (run.end === "timeout") return { text: " · 没成功", bad: true, result: "超过时限，被终止了" };
+	if (run.end === "aborted") return { text: " · 被中止", bad: true, result: "被中止了" };
+	if (run.exitCode === 0) return { text: "", bad: false, result: "退出码 0" };
+	if (run.exitCode !== undefined) return { text: " · 没成功", bad: true, result: `退出码 ${run.exitCode}` };
+	return { text: " · 没成功", bad: true, result: "" };
+}
+
+/** How long a run has been going, or went: "1分23秒", "48秒". */
+function elapsed(run) {
+	const ms = (run.endedAt ?? Date.now()) - run.startedAt;
+	const s = Math.max(0, Math.round(ms / 1000));
+	return s < 60 ? `${s}秒` : `${Math.floor(s / 60)}分${s % 60}秒`;
+}
+
+/** A still-running card refreshes its clock and output every second. */
+function startBashTimer(el) {
+	const entry = bashCards.get(el.run.id);
+	if (!entry || entry.timer) return;
+	entry.timer = setInterval(() => {
+		if (!document.body.contains(el) || el.run.endedAt) return stopBashTimer(el.run.id);
+		renderBash(el);
+	}, 1000);
+}
+
+function stopBashTimer(id) {
+	const entry = bashCards.get(id);
+	if (entry?.timer) {
+		clearInterval(entry.timer);
+		entry.timer = null;
+	}
+}
+
+/** The chat is being laid out again: every card is going with the old nodes, timers and all. */
+function clearBashCards() {
+	for (const id of bashCards.keys()) stopBashTimer(id);
+	bashCards.clear();
+}
+
+function addNote(text, isError) {
+	const el = document.createElement("div");
+	el.className = "note" + entering("fade") + (isError ? " error" : "");
+	el.textContent = text;
+	$("chat").appendChild(el);
+	scrollDown();
+}
+
+// The diff of one file: "@@" headers, "+" and "-" lines, unchanged context.
+function diffBlock(change) {
+	const box = document.createElement("div");
+	box.className = "diff";
+	for (const line of change.lines) {
+		const row = document.createElement("div");
+		if (line.startsWith("@@")) row.className = "hunk";
+		else if (line.startsWith("+")) row.className = "add";
+		else if (line.startsWith("-")) row.className = "del";
+		row.textContent = line || " ";
+		box.appendChild(row);
+	}
+	if (change.omitted > 0) {
+		const more = document.createElement("div");
+		more.className = "more";
+		more.textContent = `后面还有 ${change.omitted} 行没显示`;
+		box.appendChild(more);
+	}
+	if (change.lines.length === 0) {
+		const empty = document.createElement("div");
+		empty.className = "more";
+		empty.textContent = "空文件";
+		box.appendChild(empty);
+	}
+	return box;
+}
+
+// "path +n -m"; with onToggle it is a button that opens and closes the diff below it.
+function fileRow(change, onToggle) {
+	const row = document.createElement(onToggle ? "button" : "div");
+	row.className = "file-row";
+	const caret = document.createElement("span");
+	caret.className = "caret";
+	caret.textContent = onToggle ? "›" : "";
+	const name = document.createElement("span");
+	name.className = "name";
+	const bidi = document.createElement("bdi");
+	bidi.textContent = change.path + (change.created ? "（新建）" : "");
+	name.title = change.path;
+	name.appendChild(bidi);
+	const plus = document.createElement("span");
+	plus.className = "plus";
+	plus.textContent = "+" + change.added;
+	const minus = document.createElement("span");
+	minus.className = "minus";
+	minus.textContent = "-" + change.removed;
+	row.append(caret, name, plus, minus);
+	if (onToggle) row.onclick = onToggle;
+	return row;
+}
+
+const FOLDER_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.5 1.5h4.9A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>';
+
+/** Shows the file in Finder. A span, since the row around it is already a button. */
+function revealButton(path) {
+	const button = el("span", "reveal");
+	button.setAttribute("role", "button");
+	button.title = "在访达中显示";
+	button.innerHTML = FOLDER_SVG;
+	button.onclick = (event) => {
+		event.stopPropagation();
+		api("/api/files/reveal", { path }).catch((error) => addNote(error.message, true));
+	};
+	return button;
+}
+
+// 修改记录: every file starts folded; a click on its row opens its diff.
+function addChanges(files) {
+	const card = document.createElement("div");
+	card.className = "changes" + entering("fade");
+	// Four files or more fold the card to its head: click the head for the list, a row for its diff.
+	const folded = files.length >= 4;
+	if (folded) card.classList.add("folded");
+	const head = document.createElement("div");
+	head.className = "head";
+	head.textContent = files.length > 1 ? `修改记录 · ${files.length} 个文件` : "修改记录";
+	if (folded) {
+		const caret = document.createElement("span");
+		caret.className = "caret";
+		caret.textContent = "›";
+		head.prepend(caret);
+		head.onclick = () => card.classList.toggle("open");
+	}
+	card.appendChild(head);
+	for (const change of files) {
+		let block = null;
+		const row = fileRow(change, () => {
+			if (block) {
+				block.remove();
+				block = null;
+			} else {
+				block = diffBlock(change);
+				row.after(block);
+			}
+			row.classList.toggle("open", !!block);
+		});
+		row.append(revealButton(change.path));
+		card.appendChild(row);
+	}
+	chatBox().appendChild(card);
+	scrollDown();
+}
+
+// One place decides the status line: lost connection, then an open approval, then what she is doing.
+function renderStatus() {
+	let text = ui.activity;
+	if (ui.approvals.size > 0) text = "等你点头";
+	if (ui.offline) text = "连不上了，重连中…";
+	$("status").textContent = text;
+}
+
+function setBusy(busy) {
+	ui.busy = busy;
+	$("stopBtn").classList.toggle("hidden", !busy);
+	$("composer").classList.toggle("working", busy);
+	if (!busy) finishThinking();
+	if (!busy && ui.streaming) {
+		showReply(ui.streaming.text, ui.streaming.bubbles, false);
+		ui.streaming = null;
+	}
+}
+
+function addApproval(request) {
+	if (ui.approvals.has(request.id)) return;
+	const box = document.createElement("div");
+	box.className = "approval fade";
+	const title = document.createElement("div");
+	title.className = "title";
+	title.textContent = request.title;
+	let detail;
+	if (request.change) {
+		detail = document.createElement("div");
+		detail.append(fileRow(request.change, null), diffBlock(request.change));
+	} else {
+		detail = document.createElement("pre");
+		detail.textContent = request.detail;
+	}
+	const actions = document.createElement("div");
+	actions.className = "actions";
+	const reject = document.createElement("button");
+	reject.textContent = "拒绝";
+	const approve = document.createElement("button");
+	approve.className = "primary";
+	approve.textContent = "同意";
+	const answer = (approved) => {
+		reject.disabled = approve.disabled = true;
+		api("/api/approve", { id: request.id, approved }).catch(() => {});
+		removeApproval(request.id);
+		addNote(approved ? "你同意了" : "你拒绝了");
+	};
+	reject.onclick = () => answer(false);
+	approve.onclick = () => answer(true);
+	actions.append(reject, approve);
+	box.append(title);
+	if (request.from) {
+		const task = ui.tasks.find((item) => item.id === request.from.task);
+		const from = el("button", "link", task ? `来自任务 #${task.number}「${task.title}」 ›` : "来自如心派出的任务 ›");
+		from.style.alignSelf = "flex-start";
+		from.onclick = () => openTask(request.from.task).catch(() => {});
+		box.append(from);
+	}
+	if (request.risk) {
+		const risk = document.createElement("div");
+		risk.className = "risk";
+		risk.textContent = `有风险：${request.risk}`;
+		box.append(risk);
+	}
+	box.append(detail, actions);
+	$("approvals").appendChild(box);
+	ui.approvals.set(request.id, box);
+	renderStatus();
+	approve.focus();
+	// The macOS app bounces its Dock icon, in case the window is closed or behind others.
+	tellShell({ type: "attention" });
+}
+
+function removeApproval(id) {
+	const box = ui.approvals.get(id);
+	if (box) box.remove();
+	ui.approvals.delete(id);
+	renderStatus();
+}
+
+// ---- 通知: while the window is out of sight, the macOS app shows what she said (ChatWindowController.swift) ----
+
+const NOTICE_CHARS = 60;
+/** Her latest reply in the running turn, and whether the turn ended in a question (notified already). */
+const notice = { reply: "", asked: false };
+
+/** A reply's first words as plain text, for a notification. */
+function noticeText(text) {
+	const plain = text
+		.replace(/^\s*(`{3,}|~{3,}).*$/gm, "")
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.replace(/[`*_>#|]/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	return plain.length > NOTICE_CHARS ? plain.slice(0, NOTICE_CHARS) + "…" : plain;
+}
+
+function notify(title, text) {
+	const body = noticeText(text);
+	if (body) tellShell({ type: "notify", title, body });
+}
+
+/** Her own chat only: a turn's last reply once the turn is over, a question, an approval request, a finished task. */
+function noticeEvent(event) {
+	switch (event.type) {
+		case "busy":
+			if (event.busy) Object.assign(notice, { reply: "", asked: false });
+			else if (notice.reply && !notice.asked) notify("如心", notice.reply);
+			break;
+		case "reply":
+			if (event.text.trim()) notice.reply = event.text;
+			break;
+		case "ask":
+			notice.asked = true;
+			notify("如心问你", event.ask.question);
+			break;
+		case "approval":
+			notify("如心等你同意", event.title);
+			break;
+		case "task": {
+			const words = { done: "交回了", failed: "没做成", stopped: "停下了", interrupted: "被打断了" };
+			notify("代理任务结束", `${event.task.agent} ${words[event.task.status] ?? "结束了"}「${event.task.title}」`);
+			break;
+		}
+	}
+}
+
+/** A click on a notification: the app has brought the window up; her chat is what the notification was about. */
+window.sereneNotificationOpened = () => {
+	if (ui.view !== null) backToMain();
+};
+
+function onEvent(event) {
+	noticeEvent(event);
+	switch (event.type) {
+		case "approval":
+			return addApproval(event);
+		case "approval_done":
+			return removeApproval(event.id);
+		case "tasks":
+			return setTasks(event.tasks);
+		case "task_event":
+			if (ui.view !== event.task) return;
+			if (event.event.type === "activity") {
+				ui.viewStatus = event.event.text;
+				return renderViewBar();
+			}
+			return applyChat(event.event);
+	}
+	// While an agent's chat is shown, the main one is reloaded on the way back; only 如心's status stays current.
+	if (ui.view !== null) {
+		if (event.type === "activity") {
+			ui.activity = event.text;
+			renderStatus();
+		}
+		return;
+	}
+	applyChat(event);
+}
+
+/** One event of the chat on screen. */
+function applyChat(event) {
+	switch (event.type) {
+		case "busy":
+			setBusy(event.busy);
+			break;
+		case "delta":
+			if (!ui.streaming) {
+				ui.streaming = { text: "", bubbles: [] };
+				tuckToolRun();
+			}
+			ui.streaming.text += event.text;
+			showReply(ui.streaming.text, ui.streaming.bubbles, true);
+			break;
+		case "reply":
+			// The final text replaces what streamed; an empty reply (only tool calls) removes its bubbles.
+			showReply(event.text, ui.streaming?.bubbles ?? [], false);
+			ui.streaming = null;
+			if (event.text) tuckToolRun();
+			break;
+		case "activity":
+			ui.activity = event.text;
+			renderStatus();
+			break;
+		case "error":
+			addNote(event.text, true);
+			break;
+		case "changes":
+			addChanges(event.files);
+			break;
+		case "action":
+			addAction(event.action);
+			break;
+		case "bash":
+			addBash(event.run);
+			break;
+		case "mcp_offer":
+			showOffer(event.what);
+			break;
+		case "ask":
+			// The question is a message of hers; the buttons and the glow wait for the answer.
+			tuckToolRun();
+			showReply(event.ask.question, [], false);
+			showAsk(event.ask);
+			break;
+		case "task":
+			addTaskNote(event.task);
+			break;
+		case "thinking":
+			showThinking(event);
+			break;
+	}
+}
+
+// ---- her reasoning: one line that scrolls while she thinks, then says she is done ----
+
+/** The thinking line being streamed into, if any. */
+let thinkingLine = null;
+
+function showThinking(event) {
+	if (event.phase === "start" || !thinkingLine) {
+		if (event.phase === "end") return;
+		finishThinking();
+		const line = document.createElement("div");
+		line.className = "note thinking" + entering("fade");
+		const name = document.createElement("b");
+		name.textContent = ui.actor ?? "如心";
+		const label = document.createElement("span");
+		label.className = "label";
+		label.textContent = " 正在头脑风暴：";
+		const text = document.createElement("span");
+		text.className = "text";
+		line.append(name, label, text);
+		line.thinkingText = "";
+		chatBox().appendChild(line);
+		thinkingLine = line;
+		scrollDown();
+	}
+	if (event.phase === "delta") {
+		thinkingLine.thinkingText += event.text;
+		const text = thinkingLine.querySelector(".text");
+		text.textContent = thinkingLine.thinkingText.replace(/\s+/g, " ").slice(-400);
+		// Keep the newest words in view: the line scrolls left as she thinks.
+		text.scrollLeft = text.scrollWidth;
+	}
+	if (event.phase === "end") finishThinking();
+}
+
+/** Turns the live line into "如心 完成了思考"; hovering shows what she thought. */
+function finishThinking() {
+	const line = thinkingLine;
+	if (!line) return;
+	thinkingLine = null;
+	const thought = line.thinkingText.trim();
+	if (!thought) { line.remove(); return; }
+	line.classList.add("done");
+	line.querySelector(".label").textContent = " 完成了思考";
+	line.querySelector(".text").remove();
+	line.title = thought.length > 2000 ? `${thought.slice(0, 2000)}…` : thought;
+}
+
+function connectEvents() {
+	const source = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+	source.onmessage = (message) => onEvent(JSON.parse(message.data));
+	source.onerror = () => { ui.offline = true; renderStatus(); };
+	// Events sent while disconnected are lost; reload the state instead of guessing it.
+	source.onopen = () => {
+		const wasOffline = ui.offline;
+		ui.offline = false;
+		renderStatus();
+		if (wasOffline && ui.ready) (ui.view ? openTask(ui.view) : loadState()).catch(() => {});
+	};
+}
+
+async function loadState() {
+	const state = await api("/api/state");
+	ui.configured = state.configured;
+	ui.ready = state.ready;
+	ui.saved = state.connection || null;
+	ui.trust = state.trust;
+	if (!state.configured || !state.ready) {
+		await enterSetup();
+		if (state.startError) setHint("keyHint", state.startError, "error");
+		return;
+	}
+	leaveView();
+	setTasks(state.tasks ?? []);
+	clearBashCards();
+	$("chat").replaceChildren();
+	ui.historyGen++;
+	ui.loadingOlder = false;
+	ui.historyStart = ui.newestStart = state.historyStart ?? 0;
+	renderLines(state.history);
+	if (state.history.length === 0 && ui.historyStart === 0) addNote("今天想聊点什么？");
+	$("approvals").replaceChildren();
+	ui.approvals.clear();
+	for (const request of state.approvals) addApproval(request);
+	renderFocus(state.focus ?? []);
+	showAsk(state.ask ?? null);
+	ui.activity = state.status;
+	setBusy(state.busy);
+	renderStatus();
+	// Once the chat is laid out: when the newest lines do not fill it, there is nothing to scroll, so load more now.
+	enterChat().then(() => loadOlderIfNeeded());
+}
+
+/** Lines from the history, without animation, appended to chatBox(). */
+function renderLines(lines) {
+	for (const line of lines) {
+		if (line.role === "changes") addChanges(line.files);
+		else if (line.role === "task") addTaskNote(line.task, false);
+		else if (line.role === "action") addAction(line.action, false);
+		else if (line.role === "bash") addBash(line.run, false);
+		else if (line.role === "serene") showReply(line.text, [], false, false);
+		else {
+			if (line.text) addLine(line.role, line.text, false);
+			if (line.attachments?.length) addSentFiles(line.attachments, false);
+		}
+	}
+	// Stretches of tool notes show tucked, the way they looked when she spoke.
+	tuckHistory(chatBox());
+}
+
+/**
+ * Walks backwards: each stretch of tool notes of hers three or longer folds without animation, whatever it ended
+ * up before — her reply, your message, a card, or the end of the chat. Notes already inside a fold's box (or its
+ * line) are not children of the scope, so an existing fold bounds a stretch like anything else.
+ */
+function tuckHistory(scope) {
+	let run = [];
+	const flush = () => {
+		if (run.length >= FOLD_ACTIONS_AT) tuckBox(run, false);
+		run = [];
+	};
+	for (let node = scope.lastElementChild; node; node = node.previousElementSibling) {
+		if (isToolNote(node)) run.unshift(node);
+		else flush();
+	}
+	flush();
+}
+
+// Older lines are fetched while there is still this much (one and a half screens) above what is shown,
+// so they are usually in place before the scroll reaches the top.
+const olderAtPx = () => Math.max(400, $("chat").clientHeight * 1.5);
+
+/** Loads older lines while the chat is scrolled near its top, or too short to scroll at all. */
+async function loadOlderIfNeeded() {
+	const chat = $("chat");
+	while (ui.ready && ui.historyStart > 0 && !ui.loadingOlder && !chat.classList.contains("hidden")) {
+		const nearTop = chat.scrollTop <= olderAtPx() || chat.scrollHeight <= chat.clientHeight;
+		if (!nearTop || !(await loadOlder())) return;
+	}
+}
+
+// When the chat last actually moved. While WebKit drives a momentum scroll on its own, a scrollTop set from
+// here is overridden a frame later and the chat jumps, so older lines wait until it has been still this long.
+// Only scroll events count: wheel events go on arriving while the chat sits pinned at the top, and waiting on
+// them would hold the older lines back for as long as the user keeps trying to scroll.
+const SCROLL_IDLE_MS = 160;
+// The longest older lines wait, however the chat moves.
+const SCROLL_WAIT_MAX_MS = 600;
+let lastScrollMove = 0;
+$("chat").addEventListener("scroll", () => { lastScrollMove = performance.now(); }, { passive: true });
+
+async function scrollSettled() {
+	const deadline = performance.now() + SCROLL_WAIT_MAX_MS;
+	for (;;) {
+		const now = performance.now();
+		const left = Math.min(SCROLL_IDLE_MS - (now - lastScrollMove), deadline - now);
+		if (left <= 0) return;
+		await new Promise((resolve) => setTimeout(resolve, left));
+	}
+}
+
+/** Lines put above the chat by loadOlder(); ↓ takes them out again. */
+let olderNodes = new WeakSet();
+
+/** Puts the 30 lines before the oldest loaded one above the chat, keeping what is on screen where it was. */
+async function loadOlder() {
+	const gen = ui.historyGen;
+	ui.loadingOlder = true;
+	try {
+		const page = await api(`/api/history?before=${ui.historyStart}${ui.view ? `&task=${encodeURIComponent(ui.view)}` : ""}`);
+		// The chat was loaded again meanwhile; these lines may not fit it any more.
+		if (gen !== ui.historyGen) return false;
+		const box = document.createElement("div");
+		olderSink = box;
+		try {
+			renderLines(page.lines);
+		} finally {
+			olderSink = null;
+		}
+		await scrollSettled();
+		if (gen !== ui.historyGen) return false;
+		const chat = $("chat");
+		const nodes = [...box.childNodes];
+		for (const node of nodes) olderNodes.add(node);
+		// Measured, inserted and moved back in one go, with nothing painted in between.
+		const height = chat.scrollHeight;
+		const top = chat.scrollTop;
+		chat.prepend(...nodes);
+		chat.scrollTop = top + (chat.scrollHeight - height);
+		ui.historyStart = page.start;
+		return true;
+	} catch (error) {
+		// The next scroll to the top tries again.
+		console.error("loading older lines failed:", error);
+		return false;
+	} finally {
+		if (gen === ui.historyGen) ui.loadingOlder = false;
+	}
+}
+
+// ↓ above the input: shows once the chat is scrolled up more than a screen.
+function updateToBottom() {
+	const chat = $("chat");
+	const away = chat.scrollHeight - chat.clientHeight - chat.scrollTop;
+	$("toBottom").classList.toggle("show", away > chat.clientHeight);
+}
+
+/** Back to the newest lines: what loadOlder() put above them goes, as if the chat had just been opened. */
+function jumpToBottom() {
+	const chat = $("chat");
+	// A page of older lines still on its way is dropped.
+	ui.historyGen++;
+	ui.loadingOlder = false;
+	for (const node of [...chat.childNodes]) if (olderNodes.has(node)) node.remove();
+	olderNodes = new WeakSet();
+	ui.historyStart = ui.newestStart;
+	chat.scrollTop = chat.scrollHeight;
+	updateToBottom();
+}
+
+$("toBottom").onclick = jumpToBottom;
+
+$("chat").addEventListener("scroll", () => {
+	updateToBottom();
+	if ($("chat").scrollTop <= olderAtPx()) void loadOlderIfNeeded();
+}, { passive: true });
+
+// ---- + menu: folders and files 如心 should keep in mind ----
+
+const FOCUS_ICONS = { folder: '<svg viewBox="0 0 20 20"><path d="M2.5 6A1.5 1.5 0 0 1 4 4.5h3.4l1.6 1.8H16A1.5 1.5 0 0 1 17.5 7.8v7.7A1.5 1.5 0 0 1 16 17H4a1.5 1.5 0 0 1-1.5-1.5Z" fill="#e7efe9" stroke="#5b7f6e" stroke-width="1.4" stroke-linejoin="round"/><path d="M2.5 8.6h15" stroke="#5b7f6e" stroke-width="1.4"/></svg>', file: '<svg viewBox="0 0 20 20" fill="none" stroke="#5b7f6e" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15.6 9.6-5.9 5.9a3.6 3.6 0 0 1-5.1-5.1l6.4-6.4a2.4 2.4 0 0 1 3.4 3.4l-6.3 6.3a1.2 1.2 0 0 1-1.7-1.7l5.6-5.6"/></svg>' };
+
+/** One path as a chip; with onRemove it gets an × that calls it. */
+function chip(item, onRemove) {
+	const el = document.createElement("span");
+	el.className = "chip " + (item.kind === "folder" ? "folder" : "file");
+	el.title = item.path;
+	// Icons are fixed markup from this page, never from the server.
+	el.insertAdjacentHTML("afterbegin", FOCUS_ICONS[item.kind] ?? FOCUS_ICONS.file);
+	const path = document.createElement("span");
+	path.className = "path";
+	const bdi = document.createElement("bdi");
+	bdi.textContent = item.shown;
+	path.append(bdi);
+	el.append(path);
+	if (onRemove) {
+		const x = document.createElement("button");
+		x.className = "x";
+		x.textContent = "×";
+		x.title = "去掉";
+		x.setAttribute("aria-label", `去掉 ${item.shown}`);
+		x.onclick = onRemove;
+		el.append(x);
+	}
+	return el;
+}
+
+/** Fills a tray: its label stays, the chips are redrawn, and an empty tray hides. */
+function fillTray(id, items, onRemove) {
+	const tray = $(id);
+	tray.replaceChildren(tray.querySelector(".label"), ...items.map((item) => chip(item, () => onRemove(item))));
+	tray.classList.toggle("hidden", items.length === 0);
+}
+
+/** Folders in focus are kept by the server and go into every run; × takes one out right away. */
+function renderFocus(folders) {
+	ui.focus = folders;
+	fillTray("focusTray", folders, async (item) => {
+		try {
+			renderFocus((await api("/api/unfocus", { path: item.path })).folders);
+		} catch (error) {
+			addNote(error.message, true);
+		}
+	});
+}
+
+/** Files wait here until the next message takes them along; × drops one before that. */
+function renderAttachments() {
+	fillTray("attachTray", ui.attachments, (item) => {
+		ui.attachments = ui.attachments.filter((other) => other.path !== item.path);
+		renderAttachments();
+	});
+	syncSend();
+}
+
+/** The files a message carried, as chips under its bubble. */
+function addSentFiles(items, animate = true) {
+	const row = document.createElement("div");
+	row.className = "sent-files" + (animate ? entering("pop") : "");
+	for (const item of items) row.append(chip(item));
+	chatBox().appendChild(row);
+	scrollDown();
+}
+
+function setMenu(open) {
+	$("attachMenu").classList.toggle("hidden", !open);
+	$("plusBtn").classList.toggle("open", open);
+	$("plusBtn").setAttribute("aria-expanded", String(open));
+}
+
+/** Asks for paths: the macOS app opens a sheet on its window, a browser asks the server for the system dialog. */
+async function choosePaths(kind) {
+	if (shell) return (await tellShell({ type: "choose", kind }))?.paths ?? [];
+	return (await api("/api/choose", { kind })).paths;
+}
+
+async function attach(kind) {
+	setMenu(false);
+	try {
+		const paths = await choosePaths(kind);
+		if (!paths.length) return;
+		if (kind === "folder") {
+			renderFocus((await api("/api/focus", { paths })).folders);
+		} else {
+			const { items } = await api("/api/inspect", { paths });
+			const fresh = items.filter((item) => !ui.attachments.some((old) => old.path === item.path));
+			ui.attachments = [...ui.attachments, ...fresh];
+			renderAttachments();
+		}
+	} catch (error) {
+		addNote(error.message, true);
+	}
+	$("input").focus();
+}
+
+async function send() {
+	const input = $("input");
+	const text = input.value.trim();
+	const attachments = ui.attachments;
+	if (!text && attachments.length === 0) return;
+	input.value = "";
+	autosize();
+	syncSend();
+	// Any message answers her question, picked from the buttons or not.
+	showAsk(null);
+	// The files go out with this message and leave the tray.
+	ui.attachments = [];
+	renderAttachments();
+	if (text) addLine("user", text);
+	if (attachments.length) addSentFiles(attachments);
+	try {
+		await api("/api/say", { text, attachments: attachments.map((item) => item.path) });
+	} catch (error) {
+		addNote(error.message, true);
+	}
+}
+
+/**
+ * 如心's open question: its answers as buttons above the input (none for a question without a set answer), and the
+ * input glowing until the user answers. A button sends its words as the user's message. null clears it.
+ */
+function showAsk(ask) {
+	const bar = $("askBar");
+	const input = $("input");
+	if (!ask) {
+		bar.classList.add("hidden");
+		bar.replaceChildren();
+		input.classList.remove("asking");
+		input.placeholder = "说点什么…";
+		return;
+	}
+	bar.replaceChildren(...ask.options.map((option) => {
+		const button = el("button", "ask-opt" + (option.recommended ? " recommended" : ""));
+		button.title = option.label;
+		button.append(el("span", "label", option.label));
+		if (option.recommended) button.append(el("span", "tag", "推荐"));
+		button.onclick = () => {
+			const typed = input.value;
+			input.value = option.label;
+			send().finally(() => {
+				// What was typed before the click stays for the next message.
+				if (!input.value) input.value = typed;
+				autosize();
+				syncSend();
+			});
+		};
+		return button;
+	}));
+	bar.classList.toggle("hidden", ask.options.length === 0);
+	input.classList.add("asking");
+	input.placeholder = ask.options.length ? "点一个，或者直接说" : "回答如心…";
+}
+
+/** ↑ only lights up when there is something to send. */
+function syncSend() {
+	const empty = $("input").value.trim() === "" && ui.attachments.length === 0;
+	$("sendBtn").disabled = empty;
+	$("composer").classList.toggle("has-input", !empty);
+}
+
+function autosize() {
+	const input = $("input");
+	input.style.height = "auto";
+	input.style.height = Math.min(input.scrollHeight, 140) + "px";
+}
+
+// Enter that should act, not the Enter that commits an IME candidate (e.g. an English word typed in a Chinese IME).
+// WebKit (Safari, WKWebView) ends the composition before that Enter's keydown, so isComposing is already false;
+// keyCode 229 and the moment the composition ended catch it there.
+const IME_COMMIT_WINDOW_MS = 100;
+function onEnter(el, action, { allowShift = false } = {}) {
+	let composing = false;
+	let endedAt = -Infinity;
+	el.addEventListener("compositionstart", () => { composing = true; });
+	el.addEventListener("compositionend", () => { composing = false; endedAt = performance.now(); });
+	el.addEventListener("keydown", (event) => {
+		if (event.key !== "Enter" || (allowShift && event.shiftKey)) return;
+		if (composing || event.isComposing || event.keyCode === 229) return;
+		if (performance.now() - endedAt < IME_COMMIT_WINDOW_MS) return;
+		event.preventDefault();
+		action();
+	});
+}
+
+// ---- MCP: tools 如心 can use ----
+
+const mcp = { poll: 0, preview: 0, previewed: "", busy: false, done: false, offerWhat: "", open: new Set() };
+// A server with more tools than this shows only the first TOOLS_FOLDED until opened.
+const TOOLS_FOLD_AT = 12;
+const TOOLS_FOLDED = 8;
+const MCP_STATUS = { ok: "连上了", error: "没连上", checking: "在连接…", off: "关着" };
+
+function el(tag, className, text) {
+	const node = document.createElement(tag);
+	if (className) node.className = className;
+	if (text !== undefined) node.textContent = text;
+	return node;
+}
+
+function showMcpStep() {
+	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	setTitle("我能用的工具");
+	setHint("mcpHint", "");
+	reveal($("stepMcp"), $("backBtn"));
+	renderTabs("mcp");
+	loadMcp();
+}
+
+async function loadMcp() {
+	try {
+		renderMcp((await api("/api/mcp/list", {})).servers);
+	} catch (error) {
+		setHint("mcpHint", error.message, "error");
+	}
+}
+
+/** Redraws the server cards; while one is still connecting, asks again shortly. */
+function renderMcp(servers) {
+	clearTimeout(mcp.poll);
+	const list = $("mcpList");
+	const top = list.scrollTop;
+	if (servers.length === 0) {
+		list.replaceChildren(el("div", "empty", "还没有工具。\n贴一段 MCP 配置进来，如心就能多一样本事。"));
+		list.firstChild.style.whiteSpace = "pre-line";
+	} else {
+		list.replaceChildren(...servers.map(serverCard));
+	}
+	list.scrollTop = top;
+	$("mcpTip").textContent = servers.some((server) => server.tools.length) ? "点工具名可以单独关掉它" : "";
+	if (servers.some((server) => server.status === "checking")) {
+		mcp.poll = setTimeout(() => {
+			if (!$("stepMcp").classList.contains("hidden")) loadMcp();
+		}, 1500);
+	}
+}
+
+function serverCard(server) {
+	const card = el("div", "server" + (server.enabled ? "" : " off"));
+	const top = el("div", "top");
+	const dot = el("span", "dot " + server.status);
+	dot.title = MCP_STATUS[server.status] ?? "";
+	const title = el("div", "title");
+	title.append(el("div", "sname", server.name), el("div", "sum", server.summary));
+	title.lastChild.title = server.summary;
+
+	// Removing cannot be undone from here, so it asks with a second click.
+	const remove = el("button", "link", "移除");
+	let armed = 0;
+	remove.onclick = async () => {
+		if (!armed) {
+			remove.textContent = "确定移除？";
+			remove.classList.add("confirm");
+			armed = setTimeout(() => {
+				armed = 0;
+				remove.textContent = "移除";
+				remove.classList.remove("confirm");
+			}, 3000);
+			return;
+		}
+		clearTimeout(armed);
+		await mcpChange("/api/mcp/remove", { name: server.name });
+	};
+
+	const toggle = el("button", "switch" + (server.enabled ? " on" : ""));
+	toggle.setAttribute("role", "switch");
+	toggle.setAttribute("aria-checked", String(server.enabled));
+	toggle.setAttribute("aria-label", `${server.enabled ? "关掉" : "打开"} ${server.name}`);
+	toggle.title = server.enabled ? "在用，点一下关掉" : "关着，点一下打开";
+	toggle.onclick = () => {
+		toggle.classList.toggle("on");
+		card.classList.toggle("off");
+		mcpChange("/api/mcp/enable", { name: server.name, enabled: !server.enabled });
+	};
+	top.append(dot, title, remove, toggle);
+	card.append(top);
+
+	if (server.status === "error" && server.error) {
+		const err = el("div", "err", server.error + " ");
+		const retry = el("button", "link", "重试");
+		retry.onclick = () => {
+			retry.disabled = true;
+			retry.textContent = "在试…";
+			mcpChange("/api/mcp/retry", { name: server.name });
+		};
+		err.append(retry);
+		card.append(err);
+	} else if (server.status === "checking" && server.tools.length === 0) {
+		card.append(el("div", "meta", "在连接，看看它有哪些工具…"));
+	} else if (server.status !== "error" && server.tools.length === 0) {
+		card.append(el("div", "meta", server.enabled ? "它没有提供工具" : "打开后能看到它的工具"));
+	}
+
+	if (server.tools.length) {
+		const tools = el("div", "tools");
+		const tags = server.tools.map((tool) => toolTag(server, tool, () => fold && countFold()));
+		tools.append(...tags);
+		card.append(tools);
+		const foldable = server.tools.length > TOOLS_FOLD_AT;
+		let fold = null;
+		let countFold = () => {};
+		if (foldable) {
+			fold = el("div", "tools-fold");
+			const count = el("span", "");
+			const more = el("button", "link");
+			countFold = () => {
+				const off = server.tools.filter((tool) => !tool.enabled).length;
+				count.textContent = `共 ${server.tools.length} 个工具` + (off ? `，关了 ${off} 个` : "");
+			};
+			// The open state is kept by name: every change redraws the cards.
+			const apply = () => {
+				const open = mcp.open.has(server.name);
+				tags.forEach((tag, i) => { tag.hidden = !open && i >= TOOLS_FOLDED; });
+				fold.classList.toggle("open", open);
+				more.replaceChildren(open ? "收起 " : `展开其余 ${server.tools.length - TOOLS_FOLDED} 个 `, el("span", "caret", "▾"));
+				more.setAttribute("aria-expanded", String(open));
+			};
+			more.onclick = () => {
+				if (mcp.open.has(server.name)) mcp.open.delete(server.name);
+				else mcp.open.add(server.name);
+				apply();
+			};
+			countFold();
+			apply();
+			fold.append(count, more);
+			card.append(fold);
+		}
+	}
+	return card;
+}
+
+function toolTag(server, tool, changed = () => {}) {
+	const tag = el("button", "tool" + (tool.enabled ? "" : " off"), tool.name);
+	const describe = () => `${tool.description ? tool.description + "\n" : ""}${tool.enabled ? "点一下关掉" : "关着，点一下打开"}`;
+	tag.title = describe();
+	tag.setAttribute("aria-pressed", String(tool.enabled));
+	tag.onclick = async () => {
+		tool.enabled = !tool.enabled;
+		tag.classList.toggle("off", !tool.enabled);
+		tag.setAttribute("aria-pressed", String(tool.enabled));
+		tag.title = describe();
+		changed();
+		try {
+			await api("/api/mcp/tool", { name: server.name, tool: tool.name, enabled: tool.enabled });
+		} catch (error) {
+			tool.enabled = !tool.enabled;
+			tag.classList.toggle("off", !tool.enabled);
+			changed();
+			setHint("mcpHint", error.message, "error");
+		}
+	};
+	return tag;
+}
+
+async function mcpChange(path, body) {
+	try {
+		renderMcp((await api(path, body)).servers);
+		setHint("mcpHint", "");
+	} catch (error) {
+		setHint("mcpHint", error.message, "error");
+		loadMcp();
+	}
+}
+
+// The paste dialog.
+
+function openMcpDialog(what = "") {
+	mcp.done = false;
+	mcp.previewed = "";
+	$("mcpDialogSub").textContent = what
+		? `把「${what}」的 MCP 配置贴进来就行，一般在它的说明里能找到。Claude、Cursor 的格式都认识。`
+		: "把工具的 MCP 配置贴进来就行，一般在它的说明里能找到。Claude、Cursor 的格式都认识。";
+	$("mcpPaste").value = "";
+	reveal($("mcpPaste"));
+	conceal($("mcpResults"));
+	$("mcpCancel").classList.remove("hidden");
+	$("mcpAdd").textContent = "添加";
+	$("mcpAdd").disabled = true;
+	setFound("");
+	$("mcpDialog").classList.remove("hidden");
+	$("mcpPaste").focus();
+}
+
+function closeMcpDialog() {
+	if (mcp.busy) return;
+	$("mcpDialog").classList.add("hidden");
+	clearTimeout(mcp.preview);
+	if ($("footer").classList.contains("hidden")) return;
+	$("input").focus();
+}
+
+function setFound(text, kind) {
+	$("mcpFound").textContent = text;
+	$("mcpFound").className = "found" + (kind ? " " + kind : "");
+}
+
+/** Says what the pasted text would add while it is being pasted or typed. */
+async function previewPaste() {
+	const text = $("mcpPaste").value;
+	if (text === mcp.previewed) return;
+	mcp.previewed = text;
+	if (!text.trim()) {
+		$("mcpAdd").disabled = true;
+		return setFound("");
+	}
+	try {
+		const found = await api("/api/mcp/preview", { text });
+		if ($("mcpPaste").value !== text) return;
+		if (found.error !== undefined) {
+			$("mcpAdd").disabled = true;
+			return setFound(found.error, "error");
+		}
+		const names = found.servers.map((server) => server.name).join("、");
+		const replaces = found.servers.filter((server) => server.replaces).map((server) => server.name);
+		setFound(`认出了 ${names}${replaces.length ? `（会替换已有的 ${replaces.join("、")}）` : ""}`, "ok");
+		$("mcpAdd").disabled = false;
+	} catch (error) {
+		setFound(error.message, "error");
+	}
+}
+
+async function addFromPaste() {
+	if (mcp.done) return closeMcpDialog();
+	const text = $("mcpPaste").value;
+	if (!text.trim() || mcp.busy) return;
+	mcp.busy = true;
+	$("mcpAdd").disabled = true;
+	$("mcpCancel").disabled = true;
+	$("mcpAdd").textContent = "连接中…";
+	setFound("正在连上它，看看有哪些工具。第一次可能要下载，稍等一会儿…");
+	try {
+		const { results, servers } = await api("/api/mcp/add", { text });
+		showResults(results);
+		if (!$("stepMcp").classList.contains("hidden")) renderMcp(servers);
+		const working = results.filter((result) => result.ok).map((result) => result.name);
+		if (working.length && !$("footer").classList.contains("hidden")) {
+			hideOffer();
+			addNote(`加好了 ${working.join("、")}，如心现在能用了`);
+		}
+		mcp.done = true;
+		$("mcpAdd").textContent = "好的";
+		$("mcpCancel").classList.add("hidden");
+	} catch (error) {
+		setFound(error.message, "error");
+		$("mcpAdd").textContent = "添加";
+	} finally {
+		mcp.busy = false;
+		$("mcpAdd").disabled = false;
+		$("mcpCancel").disabled = false;
+		$("mcpAdd").focus();
+	}
+}
+
+function showResults(results) {
+	conceal($("mcpPaste"));
+	const box = $("mcpResults");
+	box.replaceChildren(
+		...results.map((result) => {
+			const row = el("div", "row " + (result.ok ? "ok" : "bad"));
+			const body = el("div");
+			body.append(el("span", "", result.name));
+			if (result.ok) body.append(el("span", "", `：${result.tools.length ? `${result.tools.length} 个工具` : "连上了，但它没有提供工具"}`));
+			else body.append(el("div", "why", result.error));
+			row.append(el("span", "mark", result.ok ? "✓" : "✕"), body);
+			return row;
+		}),
+	);
+	reveal(box);
+	const failed = results.some((result) => !result.ok);
+	setFound(failed ? "没连上的也存下了，可以在 设置 > MCP 里重试或移除" : "设置 > MCP 里能单独关掉某个工具", failed ? "" : "ok");
+}
+
+function showOffer(what) {
+	mcp.offerWhat = what;
+	$("mcpOfferBtn").title = what ? `给如心添加「${what}」` : "给如心添加一个工具";
+	const offer = $("mcpOffer");
+	offer.classList.remove("hidden");
+	// Restarts the pop when she offers again.
+	const button = $("mcpOfferBtn");
+	button.style.animation = "none";
+	void button.offsetWidth;
+	button.style.animation = "";
+}
+
+function hideOffer() {
+	$("mcpOffer").classList.add("hidden");
+}
+
+$("mcpNew").onclick = () => openMcpDialog();
+$("mcpOfferBtn").onclick = () => openMcpDialog(mcp.offerWhat);
+$("mcpOfferX").onclick = hideOffer;
+$("mcpCancel").onclick = closeMcpDialog;
+$("mcpAdd").onclick = addFromPaste;
+$("mcpDialog").addEventListener("mousedown", (event) => {
+	if (event.target === $("mcpDialog")) closeMcpDialog();
+});
+$("mcpPaste").addEventListener("input", () => {
+	clearTimeout(mcp.preview);
+	mcp.preview = setTimeout(previewPaste, 250);
+});
+$("mcpPaste").addEventListener("keydown", (event) => {
+	if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+		event.preventDefault();
+		previewPaste().then(() => { if (!$("mcpAdd").disabled) addFromPaste(); });
+	}
+});
+
+$("keyNext").onclick = checkKey;
+onEnter($("baseUrl"), () => $("apiKey").focus());
+onEnter($("apiKey"), checkKey);
+$("modelNext").onclick = finishSetup;
+onEnter($("modelInput"), finishSetup);
+onEnter($("modelFilter"), finishSetup);
+$("modelFilter").addEventListener("input", () => {
+	renderModels();
+	// Keep the choice on something visible, so 下一步 never picks a hidden model.
+	const visible = [...$("modelList").children];
+	if (visible.length && !visible.some((item) => item.classList.contains("chosen"))) {
+		ui.chosen = visible[0].textContent;
+		visible[0].classList.add("chosen");
+	}
+});
+// ---- Skill: instructions 如心 reads when a task calls for them ----
+
+const skillUi = { busy: false, editing: "" };
+
+function showSkillStep() {
+	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepAgent"), $("stepReminder"));
+	setTitle("我会的技能");
+	setHint("skillHint", "");
+	reveal($("stepSkill"), $("backBtn"));
+	renderTabs("skill");
+	loadSkills();
+}
+
+async function loadSkills() {
+	try {
+		renderSkills((await api("/api/skills/list", {})).skills);
+	} catch (error) {
+		setHint("skillHint", error.message, "error");
+	}
+}
+
+function renderSkills(skills) {
+	const list = $("skillList");
+	if (skills.length === 0) {
+		list.replaceChildren(el("div", "empty", "还没有技能。\n新建一个，或者上传别人做好的 zip 包。"));
+		list.firstChild.style.whiteSpace = "pre-line";
+		return;
+	}
+	list.replaceChildren(...skills.map(skillCard));
+}
+
+function skillCard(skill) {
+	const card = el("div", "server");
+	const top = el("div", "top");
+	const title = el("div", "title");
+	title.append(el("div", "sname", skill.name));
+	title.title = skill.location;
+	if (skill.shared || skill.preset) {
+		// Installed by another app into ~/.agents/skills, or shipped with Serene: 如心 uses it, but it is not hers to remove.
+		const from = el("span", "skill-from", skill.preset ? "预置" : "来自其他软件");
+		from.title = skill.preset ? "随如心一起提供，不能移除；在 ~/.serene/skills 新建同名技能可以替换它" : `在 ${skill.location}，要删请去装它的软件里删`;
+		top.append(title, from);
+		const desc = el("div", "skill-desc", skill.description);
+		desc.title = skill.description;
+		card.append(top, desc);
+		return card;
+	}
+	// Like her agents: what she wrote herself says so, next to the name.
+	const tag = skill.by === "serene" ? el("span", "skill-from", "如心创建的") : undefined;
+	if (tag) tag.title = "如心自己写的流程，和你建的一样可以编辑、移除";
+	// Removing deletes the folder, so it asks with a second click; editing reopens it in the same dialog as new.
+	const edit = el("button", "link", "编辑");
+	edit.onclick = async () => {
+		try {
+			const read = await api("/api/skills/read", { folder: skill.folder });
+			openSkillDialog(skill.folder, skill.name, read.description, read.body);
+		} catch (error) {
+			setHint("skillHint", error.message, "error");
+		}
+	};
+	const remove = el("button", "link", "移除");
+	let armed = 0;
+	remove.onclick = async () => {
+		if (!armed) {
+			remove.textContent = "确定移除？";
+			remove.classList.add("confirm");
+			armed = setTimeout(() => {
+				armed = 0;
+				remove.textContent = "移除";
+				remove.classList.remove("confirm");
+			}, 3000);
+			return;
+		}
+		clearTimeout(armed);
+		try {
+			renderSkills((await api("/api/skills/remove", { folder: skill.folder })).skills);
+			setHint("skillHint", "");
+		} catch (error) {
+			setHint("skillHint", error.message, "error");
+		}
+	};
+	// The title takes what is left; the two actions sit together at the right edge of the row.
+	const actions = el("span", "skill-actions");
+	actions.append(edit, remove);
+	top.append(...(tag ? [title, tag, actions] : [title, actions]));
+	const desc = el("div", "skill-desc", skill.description);
+	desc.title = skill.description;
+	card.append(top, desc);
+	return card;
+}
+
+async function uploadSkill() {
+	if (skillUi.busy) return;
+	skillUi.busy = true;
+	const button = $("skillUpload");
+	button.disabled = true;
+	button.textContent = "解析中…";
+	try {
+		const result = await api("/api/skills/upload", {});
+		renderSkills(result.skills);
+		if (result.cancelled) return setHint("skillHint", "");
+		const parts = [];
+		if (result.installed.length) parts.push(`装好了 ${result.installed.join("、")}`);
+		for (const skip of result.skipped) parts.push(`${skip.name} 没装：${skip.reason}`);
+		setHint("skillHint", parts.join("；"), result.installed.length ? "" : "error");
+	} catch (error) {
+		setHint("skillHint", error.message, "error");
+	} finally {
+		skillUi.busy = false;
+		button.disabled = false;
+		button.textContent = "上传 zip";
+	}
+}
+
+/** Opens the skill dialog: empty for a new skill, filled for editing one of her own. */
+function openSkillDialog(folder = "", name = "", description = "", body = "") {
+	skillUi.editing = folder;
+	$("skillDialogTitle").textContent = folder ? "编辑技能" : "新建技能";
+	$("skillName").value = name;
+	// The folder is the name; renaming would move it and what her memory says about the skill, so the field locks.
+	$("skillName").disabled = folder !== "";
+	$("skillDesc").value = description;
+	$("skillBody").value = body;
+	$("skillFound").textContent = "";
+	$("skillFound").className = "found";
+	$("skillDialog").classList.remove("hidden");
+	(folder ? $("skillDesc") : $("skillName")).focus();
+}
+
+function closeSkillDialog() {
+	if (skillUi.busy) return;
+	$("skillDialog").classList.add("hidden");
+	skillUi.editing = "";
+}
+
+async function saveSkill() {
+	if (skillUi.busy) return;
+	skillUi.busy = true;
+	$("skillSave").disabled = true;
+	try {
+		const editing = skillUi.editing;
+		const { skills } = editing
+			? await api("/api/skills/update", {
+				folder: editing,
+				description: $("skillDesc").value,
+				body: $("skillBody").value,
+			})
+			: await api("/api/skills/create", {
+				name: $("skillName").value.trim(),
+				description: $("skillDesc").value,
+				body: $("skillBody").value,
+			});
+		renderSkills(skills);
+		skillUi.busy = false;
+		closeSkillDialog();
+		setHint("skillHint", "存好了，如心下次用得上就会去读", "");
+	} catch (error) {
+		$("skillFound").textContent = error.message;
+		$("skillFound").className = "found error";
+	} finally {
+		skillUi.busy = false;
+		$("skillSave").disabled = false;
+	}
+}
+
+$("skillNew").onclick = openSkillDialog;
+$("skillUpload").onclick = uploadSkill;
+$("skillCancel").onclick = closeSkillDialog;
+$("skillSave").onclick = saveSkill;
+$("skillDialog").addEventListener("mousedown", (event) => {
+	if (event.target === $("skillDialog")) closeSkillDialog();
+});
+
+// ---- 提醒: what 如心 will bring up herself, and when ----
+
+const reminderUi = { busy: false, editing: "" };
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function showReminderStep() {
+	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	setTitle("提醒");
+	setHint("reminderHint", "");
+	reveal($("stepReminder"), $("backBtn"));
+	renderTabs("reminder");
+	loadReminders();
+}
+
+async function loadReminders() {
+	try {
+		renderReminders((await api("/api/reminders", {})).reminders);
+	} catch (error) {
+		setHint("reminderHint", error.message, "error");
+	}
+}
+
+function renderReminders(list) {
+	const box = $("reminderList");
+	if (!list || list.length === 0) {
+		box.replaceChildren(el("div", "empty", "还没有提醒。\n说一句「下午两点提醒我xx」也行，或者在这新建一个。"));
+		box.firstChild.style.whiteSpace = "pre-line";
+		return;
+	}
+	box.replaceChildren(...list.map(reminderCard));
+}
+
+/** One reminder's card: its text, when it fires, and the switches and buttons for it. */
+function reminderCard(reminder) {
+	const card = el("div", "server");
+	if (!reminder.on) card.classList.add("reminder-off");
+	const head = el("div", "reminder-head");
+	const when = el("span", "reminder-when", reminderWhen(reminder) + (reminder.on ? "" : " · 已停用"));
+	const by = el("span", "reminder-by", reminder.by === "user" ? "你设的" : "如心设的");
+	const text = el("div", "reminder-text", reminder.text);
+	// Long texts fold to two lines; a visible 展开全文 says the rest is there, not cut off.
+	const more = el("button", "link reminder-more hidden", "展开全文");
+	const flip = () => {
+		const open = text.classList.toggle("open");
+		more.textContent = open ? "收起" : "展开全文";
+	};
+	text.onclick = flip;
+	more.onclick = flip;
+	requestAnimationFrame(() => {
+		if (text.scrollHeight > text.clientHeight + 1) more.classList.remove("hidden");
+	});
+	const actions = el("span", "skill-actions");
+	const on = el("button", "link", reminder.on ? "停用" : "启用");
+	on.onclick = async () => {
+		try {
+			renderReminders((await api("/api/reminders/toggle", { id: reminder.id, on: !reminder.on })).reminders);
+			setHint("reminderHint", "");
+		} catch (error) {
+			setHint("reminderHint", error.message, "error");
+		}
+	};
+	const edit = el("button", "link", "编辑");
+	edit.onclick = () => openReminderDialog(reminder);
+	const remove = el("button", "link", "删除");
+	let armed = 0;
+	remove.onclick = async () => {
+		if (!armed) {
+			remove.textContent = "确定删除？";
+			remove.classList.add("confirm");
+			armed = setTimeout(() => {
+				armed = 0;
+				remove.textContent = "删除";
+				remove.classList.remove("confirm");
+			}, 3000);
+			return;
+		}
+		clearTimeout(armed);
+		try {
+			renderReminders((await api("/api/reminders/remove", { id: reminder.id })).reminders);
+			setHint("reminderHint", "");
+		} catch (error) {
+			setHint("reminderHint", error.message, "error");
+		}
+	};
+	actions.append(on, edit, remove);
+	head.append(when, by, actions);
+	card.append(head, text, more);
+	return card;
+}
+
+/** How the page words a reminder's schedule. */
+function reminderWhen(reminder) {
+	const pad = (n) => String(n).padStart(2, "0");
+	const clock = `${pad(reminder.hour)}:${pad(reminder.minute)}`;
+	if (reminder.repeat === "once") {
+		const at = new Date(reminder.at);
+		return `${at.getMonth() + 1}月${at.getDate()}日 ${pad(at.getHours())}:${pad(at.getMinutes())}提醒一次`;
+	}
+	if (reminder.repeat === "daily") return `每天 ${clock} 提醒`;
+	if (reminder.repeat === "weekly") return `每${WEEKDAYS[reminder.weekday ?? 1]} ${clock} 提醒`;
+	return `每月 ${reminder.monthDay ?? 1} 日 ${clock} 提醒`;
+}
+
+/** Fills the weekday and month-day selects once. */
+function fillReminderSelects() {
+	const weekday = $("reminderWeekday");
+	if (!weekday.children.length) {
+		for (let i = 0; i < 7; i++) {
+			const option = document.createElement("option");
+			option.value = String(i);
+			option.textContent = WEEKDAYS[i];
+			weekday.append(option);
+		}
+		const monthDay = $("reminderMonthDay");
+		for (let i = 1; i <= 28; i++) {
+			const option = document.createElement("option");
+			option.value = String(i);
+			option.textContent = `${i} 号`;
+			monthDay.append(option);
+		}
+	}
+}
+
+/** Opens the dialog: empty for a new reminder, filled for editing one. */
+function openReminderDialog(reminder = null) {
+	reminderUi.editing = reminder?.id ?? "";
+	fillReminderSelects();
+	$("reminderDialogTitle").textContent = reminder ? "编辑提醒" : "新建提醒";
+	$("reminderText").value = reminder?.text ?? "";
+	const repeat = reminder?.repeat ?? "once";
+	$("reminderRepeat").value = repeat;
+	syncReminderRepeat();
+	if (repeat === "once") {
+		// datetime-local wants yyyy-MM-ddThh:mm in the local zone, which is what it shows back.
+		const at = reminder ? new Date(reminder.at) : new Date(Date.now() + 60 * 60 * 1000);
+		const pad = (n) => String(n).padStart(2, "0");
+		$("reminderAt").value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+	} else {
+		$("reminderWeekday").value = String(reminder?.weekday ?? 1);
+		$("reminderMonthDay").value = String(reminder?.monthDay ?? 1);
+		$("reminderTime").value = `${String(reminder?.hour ?? 9).padStart(2, "0")}:${String(reminder?.minute ?? 0).padStart(2, "0")}`;
+	}
+	$("reminderFound").textContent = "";
+	$("reminderFound").className = "found";
+	$("reminderDialog").classList.remove("hidden");
+	$("reminderText").focus();
+}
+
+/** Shows the time row for the chosen repeat: a datetime for once, selects and a time for loops. */
+function syncReminderRepeat() {
+	const repeat = $("reminderRepeat").value;
+	$("reminderOnceRow").classList.toggle("hidden", repeat !== "once");
+	$("reminderLoopRow").classList.toggle("hidden", repeat === "once");
+	$("reminderWeekday").classList.toggle("hidden", repeat !== "weekly");
+	$("reminderMonthDay").classList.toggle("hidden", repeat !== "monthly");
+}
+
+function closeReminderDialog() {
+	if (reminderUi.busy) return;
+	$("reminderDialog").classList.add("hidden");
+	reminderUi.editing = "";
+}
+
+async function saveReminder() {
+	if (reminderUi.busy) return;
+	reminderUi.busy = true;
+	$("reminderSave").disabled = true;
+	try {
+		const repeat = $("reminderRepeat").value;
+		const body = { id: reminderUi.editing, text: $("reminderText").value.trim(), repeat, on: true };
+		if (repeat === "once") {
+			const value = $("reminderAt").value;
+			const at = value ? Date.parse(value) : NaN;
+			if (!Number.isFinite(at)) throw new Error("选一个提醒时间");
+			body.at = at;
+		} else {
+			const [hour, minute] = $("reminderTime").value.split(":");
+			body.hour = Number(hour);
+			body.minute = Number(minute || 0);
+			if (repeat === "weekly") body.weekday = Number($("reminderWeekday").value);
+			if (repeat === "monthly") body.monthDay = Number($("reminderMonthDay").value);
+		}
+		renderReminders((await api("/api/reminders/save", body)).reminders);
+		closeReminderDialog();
+		setHint("reminderHint", "存好了", "");
+	} catch (error) {
+		$("reminderFound").textContent = error.message;
+		$("reminderFound").className = "found error";
+	} finally {
+		reminderUi.busy = false;
+		$("reminderSave").disabled = false;
+	}
+}
+
+$("reminderNew").onclick = () => openReminderDialog();
+$("reminderCancel").onclick = closeReminderDialog;
+$("reminderSave").onclick = saveReminder;
+$("reminderRepeat").addEventListener("change", syncReminderRepeat);
+$("reminderDialog").addEventListener("mousedown", (event) => {
+	if (event.target === $("reminderDialog")) closeReminderDialog();
+});
+
+// ---- Sessions: 如心 with you, and 如心 with each of her agents ----
+
+const STATUS_WORDS = { queued: "排队中", running: "进行中", done: "已完成", failed: "没做成", stopped: "已停止", interrupted: "被打断" };
+const RECENT_STEP = 5;
+const sessionUi = { recent: RECENT_STEP, ctxTask: null, confirm: null };
+const BIN_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5"/></svg>';
+const TICK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>';
+
+const isLive = (task) => task.status === "running" || task.status === "queued";
+
+function setTasks(tasks) {
+	ui.tasks = tasks;
+	const live = tasks.filter(isLive).length;
+	const badge = $("sessionBadge");
+	badge.textContent = String(live);
+	badge.classList.toggle("hidden", live === 0);
+	if (!$("sessionMenu").classList.contains("hidden")) renderSessionMenu();
+	if (ui.view) {
+		const task = tasks.find((item) => item.id === ui.view);
+		if (!task) return backToMain();
+		ui.viewTask = task;
+		if (!isLive(task)) ui.viewStatus = STATUS_WORDS[task.status];
+		renderViewBar();
+	}
+}
+
+/** "刚刚", "12 分钟前", "昨天 14:05", "11-20 09:30". */
+function whenText(ms) {
+	const diff = Date.now() - ms;
+	if (diff < 60_000) return "刚刚";
+	if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+	const date = new Date(ms);
+	const hm = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+	const today = new Date();
+	today.setHours(0, 0, 0, 0);
+	if (ms >= today.getTime()) return `今天 ${hm}`;
+	if (ms >= today.getTime() - 86_400_000) return `昨天 ${hm}`;
+	return `${date.getMonth() + 1}-${date.getDate()} ${hm}`;
+}
+
+function sessionItem(title, sub, current, live) {
+	const item = el("button", "session" + (current ? " current" : ""));
+	item.setAttribute("role", "menuitem");
+	const body = el("div", "s-body");
+	body.append(el("div", "s-title", title), el("div", "s-sub", sub));
+	body.firstChild.title = title;
+	item.append(body);
+	if (live) item.append(el("span", "spinner"));
+	return item;
+}
+
+function taskItem(task) {
+	const item = sessionItem(`#${task.number} ${task.title}`, `${task.agent} · ${STATUS_WORDS[task.status]} · ${whenText(task.endedAt ?? task.updatedAt)}`, ui.view === task.id, isLive(task));
+	item.onclick = () => {
+		closeSessionMenu();
+		openTask(task.id).catch((error) => addNote(error.message, true));
+	};
+	item.oncontextmenu = (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		openCtx(task, event.clientX, event.clientY);
+	};
+	if (!isLive(task)) item.append(deleteButton(task));
+	return item;
+}
+
+/** First click arms it (red tick), second click deletes; clicking anywhere else in the list disarms it. */
+function deleteButton(task) {
+	const armed = sessionUi.confirm === task.id;
+	const button = el("span", "s-del" + (armed ? " confirm" : ""));
+	button.setAttribute("role", "button");
+	button.title = armed ? "再点一下删除" : "删除会话";
+	button.setAttribute("aria-label", button.title);
+	// Static SVG strings defined above, no reply text goes in here.
+	button.innerHTML = armed ? TICK_SVG : BIN_SVG;
+	button.onclick = (event) => {
+		event.stopPropagation();
+		if (!armed) {
+			sessionUi.confirm = task.id;
+			renderSessionMenu();
+			return;
+		}
+		sessionUi.confirm = null;
+		removeTask(task);
+	};
+	return button;
+}
+
+async function removeTask(task) {
+	try {
+		const { tasks } = await api("/api/tasks/remove", { id: task.id });
+		// setTasks() takes the page back to 如心 when the chat on screen was this one.
+		setTasks(tasks);
+	} catch (error) {
+		addNote(error.message, true);
+	}
+}
+
+function renderSessionMenu() {
+	const menu = $("sessionMenu");
+	const main = sessionItem("如心 & 我", "你们俩的聊天", ui.view === null, false);
+	main.onclick = () => {
+		closeSessionMenu();
+		if (ui.view !== null) backToMain();
+	};
+	const items = [main];
+	const live = ui.tasks.filter(isLive);
+	const ended = ui.tasks.filter((task) => !isLive(task));
+	if (live.length) {
+		items.push(el("div", "s-sep", "进行中"));
+		items.push(...live.map(taskItem));
+	}
+	items.push(el("div", "s-sep", "最近"));
+	if (ended.length === 0) items.push(el("div", "s-empty", live.length ? "还没有做完的任务" : "如心还没派过任务"));
+	items.push(...ended.slice(0, sessionUi.recent).map(taskItem));
+	const fold = el("div", "s-fold");
+	if (ended.length > sessionUi.recent) {
+		const more = el("button", "link", `展开更多（还有 ${ended.length - sessionUi.recent} 个）`);
+		more.onclick = (event) => {
+			event.stopPropagation();
+			sessionUi.recent += RECENT_STEP;
+			renderSessionMenu();
+		};
+		fold.append(more);
+	}
+	if (sessionUi.recent > RECENT_STEP && ended.length > RECENT_STEP) {
+		const less = el("button", "link", "收起");
+		less.onclick = (event) => {
+			event.stopPropagation();
+			sessionUi.recent = RECENT_STEP;
+			renderSessionMenu();
+		};
+		fold.append(less);
+	}
+	if (fold.childElementCount) items.push(fold);
+	const top = menu.scrollTop;
+	menu.replaceChildren(...items);
+	menu.scrollTop = top;
+}
+
+function openSessionMenu() {
+	const menu = $("sessionMenu");
+	sessionUi.recent = RECENT_STEP;
+	sessionUi.confirm = null;
+	renderSessionMenu();
+	menu.style.top = `${$("header").getBoundingClientRect().bottom + 4}px`;
+	menu.classList.remove("hidden");
+	$("sessionsBtn").setAttribute("aria-expanded", "true");
+	// The list may be stale if an event was missed; refresh it quietly.
+	api("/api/tasks", {}).then((data) => setTasks(data.tasks)).catch(() => {});
+}
+
+function closeSessionMenu() {
+	$("sessionMenu").classList.add("hidden");
+	$("sessionsBtn").setAttribute("aria-expanded", "false");
+	closeCtx();
+}
+
+function openCtx(task, x, y) {
+	const menu = $("ctxMenu");
+	sessionUi.ctxTask = task;
+	$("ctxDelete").textContent = isLive(task) ? "停下并删除会话" : "删除会话";
+	menu.classList.remove("hidden");
+	const box = menu.getBoundingClientRect();
+	menu.style.left = `${Math.min(x, innerWidth - box.width - 6)}px`;
+	menu.style.top = `${Math.min(y, innerHeight - box.height - 6)}px`;
+}
+
+function closeCtx() {
+	$("ctxMenu").classList.add("hidden");
+	sessionUi.ctxTask = null;
+}
+
+$("sessionsBtn").onclick = (event) => {
+	event.stopPropagation();
+	if ($("sessionMenu").classList.contains("hidden")) openSessionMenu();
+	else closeSessionMenu();
+};
+$("ctxDelete").onclick = async (event) => {
+	event.stopPropagation();
+	const task = sessionUi.ctxTask;
+	closeCtx();
+	if (task) await removeTask(task);
+};
+$("sessionMenu").addEventListener("click", (event) => {
+	if (sessionUi.confirm && !event.target.closest(".s-del")) {
+		sessionUi.confirm = null;
+		renderSessionMenu();
+	}
+});
+
+// ---- Looking at one agent's chat ----
+
+async function openTask(id) {
+	const data = await api(`/api/task?id=${encodeURIComponent(id)}`);
+	ui.view = id;
+	ui.viewTask = data.task;
+	ui.viewStatus = data.status;
+	ui.actor = data.task.agent;
+	document.body.classList.add("viewing");
+	ui.streaming = null;
+	clearBashCards();
+	$("chat").replaceChildren();
+	ui.historyGen++;
+	ui.loadingOlder = false;
+	ui.historyStart = ui.newestStart = data.historyStart ?? 0;
+	renderLines(data.history);
+	if (data.history.length === 0 && ui.historyStart === 0) addNote("还没开始，排着队呢");
+	setBusy(data.busy);
+	renderViewBar();
+	scrollDown();
+	loadOlderIfNeeded();
+}
+
+function leaveView() {
+	if (ui.view === null) return;
+	ui.view = null;
+	ui.viewTask = null;
+	ui.viewStatus = "";
+	ui.actor = "如心";
+	ui.streaming = null;
+	document.body.classList.remove("viewing");
+}
+
+function backToMain() {
+	leaveView();
+	return loadState().catch((error) => addNote(error.message, true));
+}
+
+function renderViewBar() {
+	const task = ui.viewTask;
+	if (!task) return;
+	$("viewTitle").textContent = `如心 ↔ ${task.agent}`;
+	const status = isLive(task) ? (ui.viewStatus || STATUS_WORDS[task.status]) : STATUS_WORDS[task.status];
+	$("viewSub").textContent = `#${task.number} ${task.title} · ${status}`;
+	$("viewSub").title = task.title;
+	$("viewStop").classList.toggle("hidden", !isLive(task));
+}
+
+$("viewBack").onclick = () => backToMain();
+$("viewStop").onclick = async () => {
+	if (!ui.view) return;
+	$("viewStop").disabled = true;
+	try {
+		setTasks((await api("/api/tasks/stop", { id: ui.view })).tasks);
+	} catch (error) {
+		addNote(error.message, true);
+	} finally {
+		$("viewStop").disabled = false;
+	}
+};
+
+/** In 如心's chat: "Search Agent 交回了「…」"; a click shows that task's chat. */
+function addTaskNote(task, animate = true) {
+	const words = { done: "交回了", failed: "没做成", stopped: "停下了", interrupted: "被打断了" };
+	const button = el("button", "note task" + (animate ? entering("fade") : ""));
+	const name = el("b", "", task.agent);
+	button.append(name, ` ${words[task.status] ?? "在做"}「${task.title}」 ›`);
+	button.title = `看 #${task.number} 的对话`;
+	button.onclick = () => openTask(task.id).catch(() => addNote("这个会话已经删掉了", true));
+	chatBox().appendChild(button);
+	scrollDown();
+}
+
+// ---- 代理: helpers 如心 hands work to ----
+
+const agentUi = { busy: false, view: null, editing: null, tools: new Set(), skills: new Set(), mcp: new Map() };
+const TOOL_WORDS = { read: "读文件", grep: "搜内容", find: "找文件", ls: "看目录", write: "写文件", edit: "改文件", bash: "跑命令" };
+
+function showAgentStep() {
+	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepReminder"));
+	setTitle("我的代理");
+	setHint("agentHint", "");
+	reveal($("stepAgent"), $("backBtn"));
+	renderTabs("agent");
+	loadAgents();
+}
+
+async function loadAgents() {
+	try {
+		renderAgents(await api("/api/agents/list", {}));
+	} catch (error) {
+		setHint("agentHint", error.message, "error");
+	}
+}
+
+function renderAgents(view) {
+	agentUi.view = view;
+	$("agentList").replaceChildren(...view.agents.map(agentCard));
+}
+
+function agentCard(agent) {
+	const card = el("div", "server");
+	const top = el("div", "top");
+	const title = el("div", "title");
+	title.append(el("div", "sname", agent.name));
+	top.append(title);
+	if (agent.preset) {
+		top.append(el("span", "skill-from", "预置"));
+	} else {
+		if (agent.by === "serene") {
+			const tag = el("span", "skill-from", "如心创建的");
+			tag.title = "如心自己创建的，和你建的一样可以编辑、移除";
+			top.append(tag);
+		}
+		if (agent.parallel) {
+			const tag = el("span", "skill-from", "可并行");
+			tag.title = "不和其他会写文件、跑命令的代理排队，可以同时干活";
+			top.append(tag);
+		}
+		const edit = el("button", "link", "编辑");
+		edit.onclick = () => openAgentDialog(agent);
+		const remove = el("button", "link", "移除");
+		let armed = 0;
+		remove.onclick = async () => {
+			if (!armed) {
+				remove.textContent = "确定移除？";
+				remove.classList.add("confirm");
+				armed = setTimeout(() => {
+					armed = 0;
+					remove.textContent = "移除";
+					remove.classList.remove("confirm");
+				}, 3000);
+				return;
+			}
+			clearTimeout(armed);
+			try {
+				renderAgents(await api("/api/agents/remove", { id: agent.id }));
+				setHint("agentHint", "");
+			} catch (error) {
+				setHint("agentHint", error.message, "error");
+			}
+		};
+		top.append(edit, remove);
+	}
+	const desc = el("div", "skill-desc", agent.description);
+	desc.title = agent.description;
+	const can = ["读文件", ...agent.tools.map((tool) => TOOL_WORDS[tool] ?? tool)];
+	const skills = agent.skills.length;
+	const mcp = Object.values(agent.mcp).reduce((sum, tools) => sum + tools.length, 0);
+	const meta = el("div", "meta", [can.join("、"), skills ? `${skills} 个技能` : "", mcp ? `${mcp} 个 MCP 工具` : ""].filter(Boolean).join(" · "));
+	card.append(top, desc, meta);
+	return card;
+}
+
+function toolChip(text, on, onToggle, title) {
+	const chip = el("button", "tool" + (on ? "" : " off") + (onToggle ? "" : " fixed"), text);
+	if (title) chip.title = title;
+	chip.type = "button";
+	if (onToggle) chip.onclick = () => {
+		const now = onToggle();
+		chip.classList.toggle("off", !now);
+	};
+	return chip;
+}
+
+function toggleIn(set, value) {
+	if (set.has(value)) set.delete(value);
+	else set.add(value);
+	return set.has(value);
+}
+
+function openAgentDialog(agent) {
+	const view = agentUi.view;
+	if (!view) return;
+	agentUi.editing = agent?.id ?? null;
+	agentUi.tools = new Set(agent?.tools ?? []);
+	agentUi.skills = new Set(agent?.skills ?? []);
+	agentUi.mcp = new Map(Object.entries(agent?.mcp ?? {}).map(([server, tools]) => [server, new Set(tools)]));
+	$("agentDialogTitle").textContent = agent ? "编辑代理" : "新建代理";
+	const writes = agentUi.tools.size > 0;
+	$("agentParallelRow").classList.toggle("hidden", !writes);
+	$("agentParallel").checked = agent?.parallel === true;
+	$("agentName").value = agent?.name ?? "";
+	$("agentDesc").value = agent?.description ?? "";
+	$("agentFound").textContent = "";
+	$("agentFound").className = "found";
+
+	const tools = ["read", "grep", "find", "ls"].map((tool) => toolChip(TOOL_WORDS[tool], true, null, "读的工具总是开着"));
+	for (const tool of view.tools) tools.push(toolChip(TOOL_WORDS[tool] ?? tool, agentUi.tools.has(tool), () => {
+		const on = toggleIn(agentUi.tools, tool);
+		// The parallel switch only means something once the agent can write; keep it hidden otherwise.
+		$("agentParallelRow").classList.toggle("hidden", agentUi.tools.size === 0);
+		return on;
+	}, tool));
+	$("agentTools").replaceChildren(...tools);
+
+	const skillBox = $("agentSkills");
+	if (view.skills.length === 0) skillBox.replaceChildren(el("div", "pick-empty", "还没有技能"));
+	else skillBox.replaceChildren(...view.skills.map((name) => toolChip(name, agentUi.skills.has(name), () => toggleIn(agentUi.skills, name))));
+
+	const mcpBox = $("agentMcp");
+	const servers = view.servers.filter((server) => server.tools.length > 0);
+	if (servers.length === 0) {
+		mcpBox.replaceChildren(el("div", "pick-empty", "没有打开着的 MCP 工具"));
+	} else {
+		mcpBox.replaceChildren(...servers.map((server) => {
+			// Folded to one row per server; a click on the row shows its tools. 全选 works folded too.
+			const box = el("div", "pick-server");
+			const head = el("button", "pick-sname");
+			head.type = "button";
+			head.setAttribute("aria-expanded", "false");
+			const caret = el("span", "caret", "›");
+			const count = el("span", "count");
+			const all = el("span", "link", "全选");
+			all.setAttribute("role", "button");
+			head.append(caret, el("span", "sname", server.name), count, all);
+			const chosen = () => agentUi.mcp.get(server.name) ?? new Set();
+			const chips = el("div", "tools hidden");
+			const sync = () => {
+				const set = chosen();
+				const picked = server.tools.filter((tool) => set.has(tool)).length;
+				count.textContent = `${picked}/${server.tools.length}`;
+				count.classList.toggle("some", picked > 0);
+				all.textContent = picked === server.tools.length ? "全不选" : "全选";
+			};
+			const draw = () => {
+				const set = chosen();
+				chips.replaceChildren(...server.tools.map((tool) => toolChip(tool, set.has(tool), () => {
+					const next = chosen();
+					const on = toggleIn(next, tool);
+					agentUi.mcp.set(server.name, next);
+					sync();
+					return on;
+				})));
+				sync();
+			};
+			head.onclick = () => {
+				const open = chips.classList.toggle("hidden") === false;
+				box.classList.toggle("open", open);
+				head.setAttribute("aria-expanded", String(open));
+			};
+			all.onclick = (event) => {
+				event.stopPropagation();
+				const set = chosen();
+				agentUi.mcp.set(server.name, server.tools.every((tool) => set.has(tool)) ? new Set() : new Set(server.tools));
+				draw();
+			};
+			draw();
+			box.append(head, chips);
+			return box;
+		}));
+	}
+	$("agentDialog").classList.remove("hidden");
+	$("agentName").focus();
+}
+
+function closeAgentDialog() {
+	if (agentUi.busy) return;
+	$("agentDialog").classList.add("hidden");
+}
+
+async function saveAgent() {
+	if (agentUi.busy) return;
+	agentUi.busy = true;
+	$("agentSave").disabled = true;
+	const mcp = {};
+	for (const [server, tools] of agentUi.mcp) if (tools.size) mcp[server] = [...tools];
+	const body = {
+		id: agentUi.editing ?? "",
+		name: $("agentName").value.trim(),
+		description: $("agentDesc").value.trim(),
+		tools: [...agentUi.tools],
+		skills: [...agentUi.skills],
+		mcp,
+	};
+	// The switch only means something for an agent that writes; a read-only one runs alongside anyway.
+	if (agentUi.tools.size > 0) body.parallel = $("agentParallel").checked;
+	try {
+		renderAgents(await api("/api/agents/save", body));
+		agentUi.busy = false;
+		closeAgentDialog();
+		setHint("agentHint", "存好了，如心下次就知道有它了", "");
+	} catch (error) {
+		$("agentFound").textContent = error.message;
+		$("agentFound").className = "found error";
+	} finally {
+		agentUi.busy = false;
+		$("agentSave").disabled = false;
+	}
+}
+
+$("agentNew").onclick = () => {
+	if (agentUi.view) openAgentDialog(null);
+};
+$("agentCancel").onclick = closeAgentDialog;
+$("agentSave").onclick = saveAgent;
+$("agentDialog").addEventListener("mousedown", (event) => {
+	if (event.target === $("agentDialog")) closeAgentDialog();
+});
+
+// In settings 返回 goes back to the chat; on the first setup it goes back a step.
+$("backBtn").onclick = () => {
+	if (ui.ready) loadState();
+	else showKeyStep();
+};
+$("setupTabs").onclick = (event) => {
+	const page = event.target.closest("button")?.dataset.page;
+	if (page === "key") showKeyStep();
+	else if (page === "model") jumpToModel();
+	else if (page === "trust") showTrustStep();
+	else if (page === "mcp") showMcpStep();
+	else if (page === "skill") showSkillStep();
+	else if (page === "agent") showAgentStep();
+	else if (page === "reminder") showReminderStep();
+};
+$("trustRange").addEventListener("input", () => renderTrust(Number($("trustRange").value)));
+$("trustRange").addEventListener("change", saveTrust);
+$("settingsBtn").onclick = async () => {
+	closeSessionMenu();
+	leaveView();
+	const state = await api("/api/state");
+	ui.saved = state.connection || null;
+	ui.checked = null;
+	$("baseUrl").value = "";
+	$("apiKey").value = "";
+	enterSetup();
+};
+$("sendBtn").onclick = send;
+$("stopBtn").onclick = () => api("/api/stop", {}).catch(() => {});
+$("input").addEventListener("input", () => {
+	autosize();
+	syncSend();
+});
+// Pasting a screenshot into the composer stores it and hangs it in the attach tray, like a picked file.
+$("input").addEventListener("paste", async (event) => {
+	const file = [...(event.clipboardData?.items ?? [])].find((item) => item.type.startsWith("image/"))?.getAsFile();
+	if (!file) return; // Plain text falls through to the default paste.
+	event.preventDefault();
+	try {
+		const data = await fileToBase64(file);
+		const { item } = await api("/api/paste", { image: { data, mimeType: file.type } });
+		if (!ui.attachments.some((old) => old.path === item.path)) {
+			ui.attachments = [...ui.attachments, item];
+			renderAttachments();
+		}
+	} catch (error) {
+		addNote(error.message, true);
+	}
+});
+async function fileToBase64(file) {
+	const buffer = await file.arrayBuffer();
+	let binary = "";
+	for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte);
+	return btoa(binary);
+}
+$("plusBtn").onclick = (event) => {
+	event.stopPropagation();
+	setMenu($("attachMenu").classList.contains("hidden"));
+};
+$("attachMenu").onclick = (event) => {
+	const kind = event.target.closest("button")?.dataset.kind;
+	if (kind) attach(kind);
+};
+document.addEventListener("click", (event) => {
+	if (!event.target.closest("#attachMenu")) setMenu(false);
+	if (!event.target.closest("#ctxMenu")) closeCtx();
+	if (!event.target.closest("#sessionMenu, #sessionsBtn, #ctxMenu")) closeSessionMenu();
+});
+document.addEventListener("keydown", (event) => {
+	if (event.key !== "Escape") return;
+	setMenu(false);
+	if (!$("mcpDialog").classList.contains("hidden")) closeMcpDialog();
+	if (!$("skillDialog").classList.contains("hidden")) closeSkillDialog();
+	if (!$("agentDialog").classList.contains("hidden")) closeAgentDialog();
+	if (!$("ctxMenu").classList.contains("hidden")) closeCtx();
+	else closeSessionMenu();
+});
+// Shift+Enter keeps its default: a new line.
+onEnter($("input"), send, { allowShift: true });
+
+if (!token) {
+	document.body.textContent = "请从终端里打印的链接打开如心。";
+} else {
+	connectEvents();
+	loadState().catch((error) => { document.body.textContent = error.message; });
+}
+</script>
+</body>
+</html>
