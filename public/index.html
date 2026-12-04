@@ -209,6 +209,8 @@
 	.corner { position: absolute; top: 12px; right: 14px; }
 	/* Settings pages: mini tabs at the bottom, shown once a connection is saved. */
 	.tabs { position: absolute; bottom: 14px; display: flex; gap: 4px; }
+	/* Keep page content (e.g. the "注入中…" hint) clear of the tab bar. */
+	.setup:has(#setupTabs:not(.hidden)) { padding-bottom: 72px; }
 	.tabs button { border: none; background: none; color: var(--muted); font-size: 12px; padding: 3px 10px; border-radius: 999px; }
 	.tabs button:hover { color: var(--text); }
 	.tabs button.current { background: var(--accent-soft); color: var(--accent); }

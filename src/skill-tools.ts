@@ -3,7 +3,7 @@
 // shared and preset ones stay as they are. Skills land in DATA_DIR/skills like the ones made in 设置 > Skill.
 import { defineTool, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { findAgent, listAgents, saveAgent } from "./agents.ts";
+import { findAgent, listAgents, OPTIONAL_TOOLS, saveAgent, type OptionalTool } from "./agents.ts";
 import { createSkill, listSkills, readSkill, removeSkill, sereneSkill, skillFile, updateSkill } from "./skills.ts";
 
 export const SKILL_TOOLS = ["create_skill", "update_skill", "delete_skill", "equip_agent"] as const;
@@ -100,14 +100,20 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 			defineTool({
 				name: "equip_agent",
 				label: "调整代理",
-				description: `调整你自己组装的代理：配技能，或开关并行。
+				description: `调整你自己组装的代理：配技能、开关并行、增减工具。
 - 配技能：代理要按某套流程干活时，正确做法是把那套流程的技能配给它，而不是把流程写进代理的描述。
 - 并行：parallel 传 true 它就能和别的会写文件、跑命令的代理同时干活，false 恢复排队，不传就不动。开之前先跟对方说一声，并想清楚：它会不会跟别的代理同时改同一批文件、共用同一个构建或安装目录？会就别开。对方说"让它跟别的一起跑""别排队了"就开，说"还是排着吧"就关。
+- 工具：tools 传它该有的 write、edit、bash 的完整列表，不传就不动。代理说缺工具、或者这类活现在要做组装时没有的事时用。加之前先跟对方说一声，还是按最小权限：只加这次要用的那一个，比如只是要跑测试就只加 bash。它现在没有的，才需要对方点头；拿不准就先问对方。
 - 只能改你自己组装的代理；预置的和对方建的，请对方去 设置 > 代理 里改。`,
 				parameters: Type.Object({
 					agent: Type.String({ description: "代理名称" }),
 					add: Type.Array(Type.String(), { description: "要配上的技能名，没有就给空数组" }),
 					remove: Type.Array(Type.String(), { description: "要拿掉的技能名，没有就给空数组" }),
+					tools: Type.Optional(
+						Type.Array(Type.Union(OPTIONAL_TOOLS.map((tool) => Type.Literal(tool))), {
+							description: "它该有的工具，完整列表：write 新建或覆盖文件，edit 改文件里的片段，bash 跑命令。不传就不动；传空数组就是都不给",
+						}),
+					),
 					parallel: Type.Optional(Type.Boolean({ description: "开不开并行：true 开、false 关，不传就不动" })),
 				}),
 				async execute(_id, params) {
@@ -121,17 +127,25 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 					// She did not send it: keep the flag as it is. true sticks only for an agent that writes; a
 					// read-only one is parallel either way, so there is nothing to remember.
 					const parallel = params.parallel === undefined ? agent.parallel === true : params.parallel === true && agent.tools.length > 0;
+					// Tools come as the full list; names that are not optional built-in tools are dropped.
+					const tools = params.tools === undefined ? agent.tools : [...new Set(params.tools)];
 					try {
-						saveAgent({ ...agent, skills, parallel });
+						saveAgent({ ...agent, skills, tools, parallel });
 					} catch (error) {
 						return text(`没改成：${errorText(error)}`);
 					}
-					const now = skills.length ? skills.join("、") : "没有技能";
-					const skipped = unknown.length ? `\n这些技能不存在，没配上：${unknown.join("、")}。` : "";
-					const wantsParallel = params.parallel === true && agent.tools.length === 0;
-					const parallelNote = wantsParallel ? "\n它是只读的，本来就不用排队，并行开关没存。" : "";
-					const parallelState = parallel ? "\n它是并行的，不跟别的写代理排队。" : "";
-					return text(`${agent.name} 现在配着：${now}。${parallelState}${skipped}${parallelNote}`);
+				const now = skills.length ? skills.join("、") : "没有技能";
+				const skipped = unknown.length ? `\n这些技能不存在，没配上：${unknown.join("、")}。` : "";
+				// What changed in its tools, so she can tell the user; nothing when she did not send the list.
+				const before = new Set(agent.tools);
+				const after = new Set(tools);
+				const gained = tools.filter((tool) => !before.has(tool));
+				const lost = agent.tools.filter((tool) => !after.has(tool));
+				const toolNote = params.tools === undefined ? "" : [gained.length ? `多了 ${gained.join("、")}` : "", lost.length ? `去掉了 ${lost.join("、")}` : ""].filter(Boolean).join("，");
+				const wantsParallel = params.parallel === true && tools.length === 0;
+				const parallelNote = wantsParallel ? "\n它是只读的，本来就不用排队，并行开关没存。" : "";
+				const parallelState = parallel ? "\n它是并行的，不跟别的写代理排队。" : "";
+				return text(`${agent.name} 现在配着：${now}。${toolNote ? `\n工具${toolNote}。` : ""}${parallelState}${skipped}${parallelNote}`);
 				},
 			}),
 		);
