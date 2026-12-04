@@ -657,12 +657,20 @@ async function api(path, body) {
 	return data;
 }
 
-/** Shows elements with the fade-in; hides the rest. */
+/**
+ * Shows elements with the fade-in; hides the rest. The fade class goes once the animation is over: left on
+ * (it fills `both`), it keeps the chat on its own compositing layer, and WebKit now and then leaves that layer
+ * unpainted during the bounce at the bottom, so every line seems gone until the next scroll.
+ */
 function reveal(...els) {
 	for (const el of els) {
 		el.classList.remove("hidden", "fade");
 		void el.offsetWidth; // restarts the animation
 		el.classList.add("fade");
+		el.onanimationend = el.onanimationcancel = (event) => {
+			// Children's pop and fade animations bubble up here too.
+			if (event.target === el && event.animationName === "fade") el.classList.remove("fade");
+		};
 	}
 }
 function conceal(...els) {
@@ -2029,8 +2037,8 @@ async function loadOlderIfNeeded() {
 // Only scroll events count: wheel events go on arriving while the chat sits pinned at the top, and waiting on
 // them would hold the older lines back for as long as the user keeps trying to scroll.
 const SCROLL_IDLE_MS = 160;
-// The longest older lines wait, however the chat moves.
-const SCROLL_WAIT_MAX_MS = 600;
+// The longest older lines wait, however the chat moves; long enough for a momentum scroll and its bounce.
+const SCROLL_WAIT_MAX_MS = 1200;
 let lastScrollMove = 0;
 $("chat").addEventListener("scroll", () => { lastScrollMove = performance.now(); }, { passive: true });
 
@@ -2107,7 +2115,11 @@ $("toBottom").onclick = jumpToBottom;
 
 $("chat").addEventListener("scroll", () => {
 	updateToBottom();
-	if ($("chat").scrollTop <= olderAtPx()) void loadOlderIfNeeded();
+	const chat = $("chat");
+	// At the bottom (in a short chat that is still within reach of the top) the bounce is running; older lines
+	// put in then would move scrollTop under it.
+	const atBottom = chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 1;
+	if (!atBottom && chat.scrollTop <= olderAtPx()) void loadOlderIfNeeded();
 }, { passive: true });
 
 // ---- + menu: folders and files 如心 should keep in mind ----
