@@ -76,8 +76,16 @@ export function actionOf(toolName: string, args: unknown, cwd: string): Action |
 			return { verb: "改了技能", target: text("name") ?? "一个技能" };
 		case "delete_skill":
 			return { verb: "删了技能", target: text("name") ?? "一个技能" };
-		case "equip_agent":
-			return { verb: "配了技能给", target: text("agent") ?? "代理" };
+		case "equip_agent": {
+			// "如心 给 Code Review Agent 配了技能" / "…调整了工具" / "…调整了并行"; the note says what she changed.
+			const name = text("agent") ?? "代理";
+			const list = (key: string) => (Array.isArray(input[key]) ? (input[key] as unknown[]).length : 0);
+			const skills = list("add") + list("remove") > 0;
+			const tools = input.tools !== undefined;
+			const parallel = input.parallel !== undefined;
+			if (!skills && !tools && !parallel) return { verb: "看了", target: name };
+			return { verb: "调整了", target: `${name} 的 ${[skills ? "技能" : "", tools ? "工具" : "", parallel ? "并行" : ""].filter(Boolean).join("、")}` };
+		}
 		// Her reminders: "如心 创建了 提醒事项", with the what on hover.
 		case "set_reminder":
 			return { verb: "创建了", target: "提醒事项", detail: text("text") };

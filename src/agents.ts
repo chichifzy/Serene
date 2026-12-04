@@ -14,7 +14,7 @@ export const READ_TOOLS = ["read", "grep", "find", "ls"] as const;
 export const OPTIONAL_TOOLS = ["write", "edit", "bash"] as const;
 export type OptionalTool = (typeof OPTIONAL_TOOLS)[number];
 
-/** 如心's tools for her agents; they only start, message or stop a task, so they skip the approval gate. */
+/** 如心's tools for her agents; they only start, message, stop or assemble a task's agent, so they skip the approval gate. equip_agent, which adjusts one, is in SKILL_TOOLS (skill-tools.ts). */
 /** create_agent only writes agents.json; what the new agent does later still goes through the gate. */
 export const DELEGATION_TOOLS = ["delegate", "message_agent", "stop_agent", "create_agent"] as const;
 
