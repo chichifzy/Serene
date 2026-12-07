@@ -4,8 +4,8 @@ import { type FileChange, plannedChange } from "./changes.ts";
 import type { TrustLevel } from "./config.ts";
 import { ASK_TOOL } from "./ask.ts";
 import { BASH_TOOLS } from "./bash.ts";
-import { OFFER_TOOL } from "./mcp.ts";
-import { DELEGATION_TOOLS } from "./agents.ts";
+import { MCP_STATUS_TOOL, OFFER_TOOL } from "./mcp.ts";
+import { DELEGATION_TOOLS, DELETE_AGENT_TOOL } from "./agents.ts";
 import { MEMORY_TOOLS } from "./memory-extension.ts";
 import { missedReminderOf, REMINDER_TOOLS } from "./reminders.ts";
 import { SKILL_TOOLS } from "./skill-tools.ts";
@@ -36,6 +36,8 @@ const FREE_TOOLS = new Set<string>([
 	"codemode",
 	"tool_search",
 	OFFER_TOOL,
+	// Only reads the server list, without commands, addresses or headers.
+	MCP_STATUS_TOOL,
 	ASK_TOOL,
 	...MEMORY_TOOLS,
 	...DELEGATION_TOOLS,
@@ -211,6 +213,10 @@ async function describe(event: ToolCallEvent, cwd: string, actor: string): Promi
 	if (isToolCallEventType("ls", event)) return { title: `${who}想看看一个文件夹`, detail: event.input.path ?? "主目录" };
 	if (isToolCallEventType("grep", event) || isToolCallEventType("find", event)) {
 		return { title: `${who}想搜一下你的文件`, detail: `${event.input.pattern}\n在 ${event.input.path ?? "主目录"}` };
+	}
+	if (event.toolName === DELETE_AGENT_TOOL) {
+		const agent = (event.input as { agent?: unknown }).agent;
+		return { title: `${who}想删掉自己组装的代理`, detail: `${typeof agent === "string" ? agent : ""}\n删了就收不回，以前的任务记录还在` };
 	}
 	if (event.toolName === "delete_skill") {
 		const name = (event.input as { name?: unknown }).name;

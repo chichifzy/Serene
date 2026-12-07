@@ -156,14 +156,27 @@ export function updateSkill(folder: string, description: string, body: string): 
 	writeFileSync(join(SKILLS_DIR, folder, "SKILL.md"), skillText(skill.name, about, body, skill.by));
 }
 
-/** One of 如心's own skills by name, the only ones her tools may change or delete. */
+/**
+ * A skill in SKILLS_DIR by name, made in 设置 > Skill, uploaded there or written by 如心: the ones her update_skill
+ * may change. Shared skills belong to other apps and preset ones ship with Serene, so they stay as they are.
+ */
+export function editableSkill(name: string): SkillView {
+	const skill = ownSkills().find((item) => item.name === name.trim());
+	if (skill) return skill;
+	const other = listSkills().find((item) => item.name === name.trim());
+	if (other?.shared) throw new Error(`${name} 是其他软件装的技能（在 ${other.location}），改不了，要改请去装它的软件里改`);
+	if (other?.preset) throw new Error(`${name} 是如心预置的技能，改不了；要换一套做法，可以用 create_skill 写一个同名的替换它`);
+	throw new Error(`没有叫 ${name} 的技能`);
+}
+
+/** One of 如心's own skills by name, the only ones her tools may delete. */
 export function sereneSkill(name: string): SkillView {
 	const skill = ownSkills().find((item) => item.name === name.trim());
 	if (!skill) {
 		const other = listSkills().some((item) => item.name === name.trim());
-		throw new Error(other ? `${name} 不是你自己写的技能，你只能改和删自己写的；要改它请对方去 设置 > Skill 里改` : `没有叫 ${name} 的技能`);
+		throw new Error(other ? `${name} 不是你自己写的技能，你只能删自己写的；要删它请对方去 设置 > Skill 里删` : `没有叫 ${name} 的技能`);
 	}
-	if (skill.by !== "serene") throw new Error(`${name} 是对方自己建或者装的技能，你只能改和删自己写的；要改它请对方去 设置 > Skill 里改`);
+	if (skill.by !== "serene") throw new Error(`${name} 是对方自己建或者装的技能，你只能删自己写的；要删它请对方去 设置 > Skill 里删`);
 	return skill;
 }
 

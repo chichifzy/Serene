@@ -30,12 +30,21 @@
 	.head-btn:hover, .head-btn[aria-expanded="true"] { border: none; background: var(--bg); color: var(--accent); }
 	.head-btn svg { width: 21px; height: 21px; display: block; }
 	.head-btn .badge { position: absolute; top: 2px; right: 1px; margin: 0; min-width: 15px; height: 15px; line-height: 15px; padding: 0 3px; font-size: 10px; box-shadow: 0 0 0 2px var(--panel); }
-	main { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; overflow-anchor: none; }
+	main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 16px; display: flex; flex-direction: column; gap: 8px; overflow-anchor: none; }
 	/* A long chat overflows and scrolls; without this, flexbox shrinks lines that clip (the one-line action notes) to nothing. */
 	main > * { flex-shrink: 0; }
 	.msg { max-width: 82%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap; word-break: break-word; }
 	.msg.serene { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-top-left-radius: 4px; }
 	.msg.user { align-self: flex-end; background: var(--me); border-top-right-radius: 4px; }
+	/* When a message was sent, in small grey type beside its bubble while the pointer rests on it. */
+	.msg { position: relative; }
+	/* Always there but transparent, so it can fade both ways; a pseudo-element made only on hover could not fade out. */
+	.msg[data-time]::after { content: attr(data-time); position: absolute; bottom: 3px; font-size: 11px; line-height: 1; font-weight: normal; color: var(--muted); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .2s ease; }
+	.msg[data-time]:hover::after { opacity: 1; }
+	.msg.serene[data-time]::after { left: calc(100% + 6px); }
+	.msg.user[data-time]::after { right: calc(100% + 6px); }
+	/* A report card is nearly as wide as the chat, so its time sits in its own bottom padding instead. */
+	.msg.serene.report[data-time]::after { left: auto; right: 12px; bottom: 2px; font-size: 10.5px; }
 	.note { align-self: center; font-size: 12px; color: var(--muted); }
 	.note.error { color: var(--danger); }
 	/* What she did with a tool: a quiet centered line between the bubbles. */
@@ -236,6 +245,11 @@
 	/* The reminder dialog: what to remind, then how it repeats. */
 	.reminder-row { display: flex; gap: 8px; margin-top: 8px; }
 	.reminder-row select, .reminder-row input { flex: 1; min-width: 0; }
+	/* Weekly reminders: a chip per weekday, any number of them picked. */
+	.weekday-picks { display: flex; gap: 4px; flex: 2; min-width: 0; }
+	.weekday-picks.hidden { display: none; }
+	.weekday-picks button { flex: 1; min-width: 0; padding: 6px 0; font: inherit; font-size: 12.5px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+	.weekday-picks button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 	select, input[type="time"], input[type="datetime-local"] { font: inherit; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--panel); }
 	/* The reminder card: its text, when it fires, and what can be done with it. */
 	.reminder-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -553,7 +567,7 @@
 			<input type="datetime-local" id="reminderAt" aria-label="提醒时间">
 		</div>
 		<div class="reminder-row hidden" id="reminderLoopRow">
-			<select id="reminderWeekday" aria-label="周几" class="hidden"></select>
+			<div id="reminderWeekdays" class="weekday-picks hidden" role="group" aria-label="每周哪几天"></div>
 			<select id="reminderMonthDay" aria-label="几号" class="hidden"></select>
 			<input type="time" id="reminderTime" value="09:00" aria-label="几点几分">
 		</div>
@@ -907,10 +921,36 @@ function scrollDown() {
 	chat.scrollTop = chat.scrollHeight;
 }
 
+/** A message's time as it reads beside its bubble: 17:42, 昨天 17:42, 12月5日 17:42, or with the year when not this one. */
+function messageTime(at) {
+	const date = new Date(at);
+	const now = new Date();
+	const pad = (n) => String(n).padStart(2, "0");
+	const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+	const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+	const days = Math.round((dayStart(now) - dayStart(date)) / 86_400_000);
+	if (days === 0) return clock;
+	if (days === 1) return `昨天 ${clock}`;
+	if (date.getFullYear() === now.getFullYear()) return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+	return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+}
+
+// The time is worded when a bubble is made and again when the pointer comes onto it, so "今天" stays right in a
+// window left open overnight. Only the words change, so the fade in is not interrupted.
+$("chat").addEventListener("mouseover", (event) => {
+	const bubble = event.target instanceof Element ? event.target.closest(".msg[data-at]") : null;
+	if (bubble) bubble.dataset.time = messageTime(Number(bubble.dataset.at));
+});
+
 /** A bubble you send pops in; lines from the history are just there (the chat fades in as a whole). */
-function addLine(role, text, animate = true) {
+// `at` is when it was sent; null for an old line saved without a time, which then shows none.
+function addLine(role, text, animate = true, at = Date.now()) {
 	const el = document.createElement("div");
 	el.className = "msg " + role + (animate ? entering("pop") : "");
+	if (at) {
+		el.dataset.at = String(at);
+		el.dataset.time = messageTime(at);
+	}
 	el.textContent = text;
 	chatBox().appendChild(el);
 	scrollDown();
@@ -1247,13 +1287,20 @@ function popReplyBubble(el) {
  * this on every delta: only a bubble whose text changed is rendered again, and the last one shows the typing cursor.
  * New bubbles go right after the reply's last one, so a message sent meanwhile does not split the reply.
  */
-function showReply(text, bubbles, typing, animate = true) {
+function showReply(text, bubbles, typing, animate = true, at = undefined) {
+	// Every bubble of one reply carries the time its first one showed, the way the history keeps it. From the
+	// history `at` is given, null when the line has none; live, it is now.
+	const shownAt = at !== undefined ? at : bubbles[0] ? bubbles[0].dataset.at : Date.now();
 	const parts = splitReply(text, !typing);
 	parts.forEach(({ text: part, report }, i) => {
 		let el = bubbles[i];
 		if (!el) {
 			el = document.createElement("div");
 			el.className = "msg serene";
+			if (shownAt) {
+				el.dataset.at = String(shownAt);
+				el.dataset.time = messageTime(Number(shownAt));
+			}
 			if (animate) popReplyBubble(el);
 			const previous = bubbles.at(-1);
 			if (previous) previous.after(el);
@@ -1991,9 +2038,9 @@ function renderLines(lines) {
 		else if (line.role === "task") addTaskNote(line.task, false);
 		else if (line.role === "action") addAction(line.action, false);
 		else if (line.role === "bash") addBash(line.run, false);
-		else if (line.role === "serene") showReply(line.text, [], false, false);
+		else if (line.role === "serene") showReply(line.text, [], false, false, line.at ?? null);
 		else {
-			if (line.text) addLine(line.role, line.text, false);
+			if (line.text) addLine(line.role, line.text, false, line.at ?? null);
 			if (line.attachments?.length) addSentFiles(line.attachments, false);
 		}
 	}
@@ -2917,19 +2964,41 @@ function reminderWhen(reminder) {
 		return `${at.getMonth() + 1}月${at.getDate()}日 ${pad(at.getHours())}:${pad(at.getMinutes())}提醒一次`;
 	}
 	if (reminder.repeat === "daily") return `每天 ${clock} 提醒`;
-	if (reminder.repeat === "weekly") return `每${WEEKDAYS[reminder.weekday ?? 1]} ${clock} 提醒`;
+	if (reminder.repeat === "weekly") return `${weeklyWord(reminder.weekdays ?? [1])} ${clock} 提醒`;
 	return `每月 ${reminder.monthDay ?? 1} 日 ${clock} 提醒`;
 }
 
-/** Fills the weekday and month-day selects once. */
+/** Monday-first order for the week, the way it reads here; the numbers stay 0 = Sunday. */
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+/** A weekly schedule in words: 每周一、三、五, or 工作日 / 周末 / 每天 when it is exactly that. */
+function weeklyWord(days) {
+	const picked = WEEK_ORDER.filter((day) => days.includes(day));
+	const key = picked.join(",");
+	if (key === "1,2,3,4,5,6,0") return "每天";
+	if (key === "1,2,3,4,5") return "工作日";
+	if (key === "6,0") return "周末";
+	return `每周${picked.map((day) => WEEKDAYS[day].slice(1)).join("、")}`;
+}
+
+/** The weekdays picked in the dialog, 0 = Sunday. */
+function pickedWeekdays() {
+	return [...$("reminderWeekdays").children].filter((chip) => chip.getAttribute("aria-pressed") === "true").map((chip) => Number(chip.dataset.day));
+}
+
+/** Fills the weekday chips and month-day select once. */
 function fillReminderSelects() {
-	const weekday = $("reminderWeekday");
-	if (!weekday.children.length) {
-		for (let i = 0; i < 7; i++) {
-			const option = document.createElement("option");
-			option.value = String(i);
-			option.textContent = WEEKDAYS[i];
-			weekday.append(option);
+	const weekdays = $("reminderWeekdays");
+	if (!weekdays.children.length) {
+		for (const day of WEEK_ORDER) {
+			const chip = document.createElement("button");
+			chip.type = "button";
+			chip.dataset.day = String(day);
+			chip.textContent = WEEKDAYS[day].slice(1);
+			chip.title = WEEKDAYS[day];
+			chip.setAttribute("aria-pressed", "false");
+			chip.onclick = () => chip.setAttribute("aria-pressed", String(chip.getAttribute("aria-pressed") !== "true"));
+			weekdays.append(chip);
 		}
 		const monthDay = $("reminderMonthDay");
 		for (let i = 1; i <= 28; i++) {
@@ -2950,13 +3019,15 @@ function openReminderDialog(reminder = null) {
 	const repeat = reminder?.repeat ?? "once";
 	$("reminderRepeat").value = repeat;
 	syncReminderRepeat();
+	// The day chips are set whatever the repeat is, so switching a new one to 每周 starts on today, not on nothing.
+	const days = reminder?.weekdays ?? [new Date().getDay()];
+	for (const chip of $("reminderWeekdays").children) chip.setAttribute("aria-pressed", String(days.includes(Number(chip.dataset.day))));
 	if (repeat === "once") {
 		// datetime-local wants yyyy-MM-ddThh:mm in the local zone, which is what it shows back.
 		const at = reminder ? new Date(reminder.at) : new Date(Date.now() + 60 * 60 * 1000);
 		const pad = (n) => String(n).padStart(2, "0");
 		$("reminderAt").value = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
 	} else {
-		$("reminderWeekday").value = String(reminder?.weekday ?? 1);
 		$("reminderMonthDay").value = String(reminder?.monthDay ?? 1);
 		$("reminderTime").value = `${String(reminder?.hour ?? 9).padStart(2, "0")}:${String(reminder?.minute ?? 0).padStart(2, "0")}`;
 	}
@@ -2971,12 +3042,13 @@ function syncReminderRepeat() {
 	const repeat = $("reminderRepeat").value;
 	$("reminderOnceRow").classList.toggle("hidden", repeat !== "once");
 	$("reminderLoopRow").classList.toggle("hidden", repeat === "once");
-	$("reminderWeekday").classList.toggle("hidden", repeat !== "weekly");
+	$("reminderWeekdays").classList.toggle("hidden", repeat !== "weekly");
 	$("reminderMonthDay").classList.toggle("hidden", repeat !== "monthly");
 }
 
-function closeReminderDialog() {
-	if (reminderUi.busy) return;
+/** Hides the dialog. Cancel waits while a save is on its way; the save itself closes it with `force` once it went through. */
+function closeReminderDialog(force = false) {
+	if (reminderUi.busy && force !== true) return;
 	$("reminderDialog").classList.add("hidden");
 	reminderUi.editing = "";
 }
@@ -2997,11 +3069,15 @@ async function saveReminder() {
 			const [hour, minute] = $("reminderTime").value.split(":");
 			body.hour = Number(hour);
 			body.minute = Number(minute || 0);
-			if (repeat === "weekly") body.weekday = Number($("reminderWeekday").value);
+			if (repeat === "weekly") {
+				body.weekdays = pickedWeekdays();
+				if (!body.weekdays.length) throw new Error("每周的提醒至少选一天");
+			}
 			if (repeat === "monthly") body.monthDay = Number($("reminderMonthDay").value);
 		}
 		renderReminders((await api("/api/reminders/save", body)).reminders);
-		closeReminderDialog();
+		// Still busy here, so the close has to be forced; closed, a second click has no dialog to save from.
+		closeReminderDialog(true);
 		setHint("reminderHint", "存好了", "");
 	} catch (error) {
 		$("reminderFound").textContent = error.message;

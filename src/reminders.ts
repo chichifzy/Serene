@@ -21,7 +21,7 @@ const KEEP_FIRED_MS = 5 * 60 * 1000;
 /** How a reminder repeats: once, or every day, week or month at a time of day. */
 export type Repeat = "once" | "daily" | "weekly" | "monthly";
 
-/** One reminder as the file keeps it. Times are epoch ms; weekly is a weekday 0-6, monthly a day 1-31. */
+/** One reminder as the file keeps it. Times are epoch ms; weekly is a set of weekdays 0-6, monthly a day 1-28. */
 export interface Reminder {
 	id: string;
 	/** What to do when it fires; 如心 reads this and says it in her own words. */
@@ -29,8 +29,9 @@ export interface Reminder {
 	repeat: Repeat;
 	/** Next time it fires; set by the file's writer and moved on every fire. */
 	at: number;
-	/** For weekly: 0 (Sunday) to 6. For monthly: 1 to 28 (months without day 29+ would skip). */
-	weekday?: number;
+	/** For weekly: the days it fires on, 0 (Sunday) to 6, sorted, at least one. */
+	weekdays?: number[];
+	/** For monthly: 1 to 28 (months without day 29+ would skip). */
 	monthDay?: number;
 	/** The time of day it fires at, minutes since midnight; kept for the page and the next occurrence. */
 	hour: number;
@@ -145,7 +146,7 @@ function cleanReminder(raw: unknown): Reminder | undefined {
 		text,
 		repeat,
 		at,
-		weekday: repeat === "weekly" ? clamp(Number(value.weekday), 0, 6, 1) : undefined,
+		weekdays: repeat === "weekly" ? (weekdaysOf(value.weekdays ?? value.weekday) ?? [1]) : undefined,
 		monthDay: repeat === "monthly" ? clamp(Number(value.monthDay), 1, 28, 1) : undefined,
 		hour,
 		minute,
@@ -153,6 +154,16 @@ function cleanReminder(raw: unknown): Reminder | undefined {
 		by: value.by === "user" ? "user" : "serene",
 		firedAt: typeof value.firedAt === "number" ? value.firedAt : undefined,
 	};
+}
+
+/**
+ * The weekdays a weekly reminder fires on, from a list (or the single `weekday` older files kept): whole numbers
+ * 0-6, each once, sorted. Undefined when none is left, so the caller decides whether that is an error.
+ */
+function weekdaysOf(value: unknown): number[] | undefined {
+	const list = Array.isArray(value) ? value : [value];
+	const days = [...new Set(list.filter((day): day is number => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
+	return days.length ? days : undefined;
 }
 
 function newId(): string {
@@ -228,17 +239,19 @@ function firingText(reminder: Reminder, missed?: string): string {
 function nextAfter(reminder: Reminder, from: number): number {
 	const date = new Date(from);
 	date.setHours(reminder.hour, reminder.minute, 0, 0);
-	// The first candidate must already be on the right day: the reminder's weekday this week, or its day this month.
-	if (reminder.repeat === "weekly") date.setDate(date.getDate() + ((reminder.weekday! - date.getDay() + 7) % 7));
+	if (reminder.repeat === "weekly") {
+		// Walk forward a day at a time: within eight days one of its weekdays comes round after `from`.
+		const days = reminder.weekdays?.length ? reminder.weekdays : [1];
+		for (let i = 0; i < 8; i++) {
+			if (days.includes(date.getDay()) && date.getTime() > from) return date.getTime();
+			date.setDate(date.getDate() + 1);
+			date.setHours(reminder.hour, reminder.minute, 0, 0);
+		}
+	}
+	// The first candidate must already be on the right day: its day this month.
 	if (reminder.repeat === "monthly") date.setDate(reminder.monthDay!);
 	const step = (): Date => {
 		if (reminder.repeat === "daily") return new Date(date.getTime() + 24 * 60 * 60 * 1000);
-		if (reminder.repeat === "weekly") {
-			const next = new Date(date);
-			next.setDate(next.getDate() + ((reminder.weekday! - next.getDay() + 7) % 7 || 7));
-			next.setHours(reminder.hour, reminder.minute, 0, 0);
-			return next;
-		}
 		const next = new Date(date);
 		next.setMonth(next.getMonth() + 1, reminder.monthDay!);
 		next.setHours(reminder.hour, reminder.minute, 0, 0);
@@ -257,6 +270,7 @@ function nextAfter(reminder: Reminder, from: number): number {
 /** Adds a reminder and returns it; a repeating one computes its first occurrence from its time of day. */
 export function addReminder(input: Omit<Reminder, "id">): Reminder {
 	const text = checkedText(input.text);
+	checkWeekdays(input);
 	// A repeating one's `at` is computed below; a one-off needs it handed over, in the future.
 	const at = input.repeat === "once" ? input.at : Date.now() + 60_000;
 	const reminder = cleanReminder({ ...input, text, at, id: newId() });
@@ -276,11 +290,13 @@ export function updateReminder(id: string, input: Omit<Reminder, "id" | "by">): 
 	const reminder = reminders().find((item) => item.id === id);
 	if (!reminder) throw new Error("没有这个提醒");
 	const text = checkedText(input.text);
+	checkWeekdays(input);
 	const at = input.repeat === "once" ? input.at : Date.now() + 60_000;
 	const next = cleanReminder({ ...input, text, at, id, by: reminder.by });
 	if (!next) throw new Error("提醒的时间不对");
 	if (next.repeat === "once" && next.at <= Date.now()) throw new Error("这个时间已经过了");
 	if (next.repeat !== "once") next.at = nextAfter(next, Date.now() - 60_000);
+	// Assigned whole, so a field the new schedule does not use (weekdays, monthDay) is cleared, not kept from before.
 	Object.assign(reminder, next);
 	save();
 	return reminder;
@@ -292,6 +308,11 @@ function checkedText(value: string): string {
 	if (!text) throw new Error("提醒的内容是空的");
 	if (text.length > MAX_TEXT) throw new Error(`提醒的内容太长了（${text.length} 字），请压缩到 ${MAX_TEXT} 字以内再定`);
 	return text;
+}
+
+/** A weekly reminder has to fire on at least one day; saying none is an error, never a silent Monday. */
+function checkWeekdays(input: { repeat: Repeat; weekdays?: unknown }): void {
+	if (input.repeat === "weekly" && !weekdaysOf(input.weekdays)) throw new Error("每周的提醒至少要选一天");
 }
 
 /** Deletes one; gone is gone, no second chance. */
@@ -320,9 +341,35 @@ export function reminderById(id: string): Reminder | undefined {
 
 // ---- 如心's tools ----
 
-export const REMINDER_TOOLS = ["set_reminder", "list_reminders", "delete_reminder", "toggle_reminder"] as const;
+export const REMINDER_TOOLS = ["set_reminder", "update_reminder", "list_reminders", "delete_reminder", "toggle_reminder"] as const;
 
-/** Her tools for her own reminders: set, look up, delete, pause or resume. They only write this file. */
+/** The schedule fields set_reminder and update_reminder share. */
+const scheduleParams = {
+	repeat: Type.Union([Type.Literal("once"), Type.Literal("daily"), Type.Literal("weekly"), Type.Literal("monthly")], {
+		description: "once 只提醒一次；daily 每天、weekly 每周、monthly 每月循环",
+	}),
+	at: Type.Optional(Type.Number({ description: "一次性的提醒时间，epoch 毫秒" })),
+	hour: Type.Optional(Type.Number({ description: "循环提醒的几点，0-23" })),
+	minute: Type.Optional(Type.Number({ description: "循环提醒的几分，0-59，默认 0" })),
+	weekdays: Type.Optional(
+		Type.Array(Type.Number(), { description: "weekly 用：每周哪几天，0=周日，1=周一…6=周六，可以多选，比如周一三五是 [1,3,5]" }),
+	),
+	monthDay: Type.Optional(Type.Number({ description: "monthly 用：每月几号，1-28" })),
+};
+
+/** A schedule from her tool call, in the shape the file's writers take. */
+function scheduleOf(params: { repeat: Repeat; at?: number; hour?: number; minute?: number; weekdays?: number[]; monthDay?: number }) {
+	return {
+		repeat: params.repeat,
+		at: params.at ?? nextFromClock(params),
+		weekdays: params.weekdays,
+		monthDay: params.monthDay,
+		hour: params.hour ?? 9,
+		minute: params.minute ?? 0,
+	};
+}
+
+/** Her tools for her own reminders: set, change, look up, delete, pause or resume. They only write this file. */
 export function remindersExtension(): ExtensionFactory {
 	return (pi) => {
 		pi.registerTool(
@@ -332,33 +379,40 @@ export function remindersExtension(): ExtensionFactory {
 				description: `给自己定一个提醒，到时间你会被自动唤醒，然后按提醒的内容开口、做事。
 - 对方说"下午两点提醒我xx""每天早上八点叫我xx"这类话时用，先应一声（"好的，我定个闹钟"），再调用这个工具。
 - text 写清到时间要做什么，最好带上对方原话的要点，到时间你只看得到这句话。
-- repeat 选 once（只提醒一次）或 daily / weekly / monthly（循环）。循环的要给 weekday（0=周日…6=周六）、monthDay（1-28）和 hour、minute。一次性的给 at（epoch 毫秒）。
+- repeat 选 once（只提醒一次）或 daily / weekly / monthly（循环）。循环的给 hour、minute；weekly 还要给 weekdays（每周哪几天，可多选，如周一三五 [1,3,5]，0=周日），monthly 给 monthDay（1-28）。一次性的给 at（epoch 毫秒）。
 - 一次性提醒做完事要删掉；循环的不用删。`,
 				parameters: Type.Object({
 					text: Type.String({ description: `提醒内容，${MAX_TEXT} 字以内，到时间你要做什么` }),
-					repeat: Type.Union([Type.Literal("once"), Type.Literal("daily"), Type.Literal("weekly"), Type.Literal("monthly")], {
-						description: "once 只提醒一次；daily / weekly / monthly 每天循环",
-					}),
-					at: Type.Optional(Type.Number({ description: "一次性的提醒时间，epoch 毫秒" })),
-					hour: Type.Optional(Type.Number({ description: "循环提醒的几点，0-23" })),
-					minute: Type.Optional(Type.Number({ description: "循环提醒的几分，0-59，默认 0" })),
-					weekday: Type.Optional(Type.Number({ description: "weekly 用：周几，0=周日，1=周一…6=周六" })),
-					monthDay: Type.Optional(Type.Number({ description: "monthly 用：每月几号，1-28" })),
+					...scheduleParams,
 				}),
 				async execute(_id, params) {
 					try {
-						const reminder = addReminder({
-							text: params.text,
-							repeat: params.repeat,
-							at: params.at ?? nextFromClock(params),
-							weekday: params.weekday,
-							monthDay: params.monthDay,
-							hour: params.hour ?? 9,
-							minute: params.minute ?? 0,
-							on: true,
-							by: "serene",
-						});
+						const reminder = addReminder({ text: params.text, ...scheduleOf(params), on: true, by: "serene" });
 						return text(`定好了，${describe(reminder)}。到时间你会自动被唤醒。`);
+					} catch (error) {
+						return text(error instanceof Error ? error.message : String(error));
+					}
+				},
+			}),
+		);
+
+		pi.registerTool(
+			defineTool({
+				name: "update_reminder",
+				label: "改提醒",
+				description: `改一个已有的提醒：内容、循环方式、时间、每周哪几天都能改，id 不变。
+- 对方说"那个提醒改成每周一三五""改到下午三点"时用，不要删了重建。id 从 list_reminders 里拿。
+- 改的是整份提醒：text 和时间要整套给全，没变的照原样填上（先 list_reminders 看原来的）。参数规则和 set_reminder 一样。
+- 改完提醒是开着的。`,
+				parameters: Type.Object({
+					id: Type.String({ description: "提醒的 id" }),
+					text: Type.String({ description: `提醒内容，${MAX_TEXT} 字以内，没改就照原样填` }),
+					...scheduleParams,
+				}),
+				async execute(_id, params) {
+					try {
+						const reminder = updateReminder(params.id, { text: params.text, ...scheduleOf(params), on: true });
+						return text(`改好了，${describe(reminder)}。`);
 					} catch (error) {
 						return text(error instanceof Error ? error.message : String(error));
 					}
@@ -434,9 +488,22 @@ function describe(reminder: Reminder): string {
 	const when =
 		reminder.repeat === "once"
 			? new Date(reminder.at).toLocaleString("zh-CN", { hour12: false })
-			: `${repeatWord(reminder.repeat)} ${reminder.hour}:${String(reminder.minute).padStart(2, "0")}`;
+			: `${scheduleWord(reminder)} ${reminder.hour}:${String(reminder.minute).padStart(2, "0")}`;
 	// The whole text: a clipped one reads to her (and to the user) as if the reminder itself had been cut.
 	return `${reminder.id}｜${when}${reminder.on ? "" : "｜已停用"}｜${reminder.text}`;
+}
+
+const WEEKDAY_WORDS = ["日", "一", "二", "三", "四", "五", "六"];
+
+/** Which days a repeating reminder fires on, in words: "每周一、三、五", "每月 5 号", "每天". */
+function scheduleWord(reminder: Reminder): string {
+	if (reminder.repeat === "weekly") {
+		// Sunday last, the way a Chinese week reads.
+		const days = (reminder.weekdays ?? [1]).slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+		return `每周${days.map((day) => WEEKDAY_WORDS[day]).join("、")}`;
+	}
+	if (reminder.repeat === "monthly") return `每月 ${reminder.monthDay} 号`;
+	return repeatWord(reminder.repeat);
 }
 
 function repeatWord(repeat: Repeat): string {

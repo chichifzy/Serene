@@ -1,10 +1,11 @@
 // 如心 writing her own skills: a skill holds the detailed steps of a routine job, so her memory only keeps a line
-// pointing at it. She may change and delete only the skills she wrote (metadata.created-by: serene); the user's own,
-// shared and preset ones stay as they are. Skills land in DATA_DIR/skills like the ones made in 设置 > Skill.
+// pointing at it. She may change every skill in DATA_DIR/skills (the user's and her own) but delete only the ones she
+// wrote (metadata.created-by: serene); shared skills of other apps and preset ones stay as they are. Skills land in
+// DATA_DIR/skills like the ones made in 设置 > Skill.
 import { defineTool, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { findAgent, listAgents, OPTIONAL_TOOLS, saveAgent, type OptionalTool } from "./agents.ts";
-import { createSkill, listSkills, readSkill, removeSkill, sereneSkill, skillFile, updateSkill } from "./skills.ts";
+import { checkBinding, findAgent, listAgents, mcpByServer, mcpToolNames, OPTIONAL_TOOLS, saveAgent, type OptionalTool } from "./agents.ts";
+import { createSkill, editableSkill, listSkills, readSkill, removeSkill, sereneSkill, skillFile, updateSkill } from "./skills.ts";
 
 export const SKILL_TOOLS = ["create_skill", "update_skill", "delete_skill", "equip_agent"] as const;
 
@@ -50,7 +51,7 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 				name: "update_skill",
 				label: "改技能",
 				description:
-					"改你自己写的技能：对方纠正了流程、加了步骤、换了路径时用。只能改你自己写的，对方建的或装的改不了。先 read 一遍现在的内容，再传完整的新正文，别把原有步骤弄丢。名字不能改。",
+					"改一个技能：对方纠正了流程、加了步骤、换了路径时用。你写的和对方在 设置 > Skill 里建的、传的都能改；标着「来自其他软件」的和预置的改不了。改对方建的之前先说一句要改哪里。先 read 一遍现在的内容，再传完整的新正文，别把原有步骤弄丢。名字不能改。",
 				parameters: Type.Object({
 					name: Type.String({ description: "技能名" }),
 					description: Type.Optional(Type.String({ description: "新的一句话说明；不改就不传" })),
@@ -58,7 +59,7 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 				}),
 				async execute(_id, params) {
 					try {
-						const skill = sereneSkill(params.name);
+						const skill = editableSkill(params.name);
 						const description = params.description?.trim() || readSkill(skill.folder).description;
 						updateSkill(skill.folder, description, params.body);
 					} catch (error) {
@@ -100,7 +101,9 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 			defineTool({
 				name: "equip_agent",
 				label: "调整代理",
-				description: `调整你自己组装的代理：配技能、开关并行、增减工具。
+				description: `调整你自己组装的代理：改简介、配技能、增减 MCP 工具、开关并行、增减工具。
+- 简介：description 传新的完整简介，不传就不动。它的职责变了、派活时要交代的事变了时改。还是几句话的简介，流程写进技能。
+- MCP 工具：mcp_tools 传它该有的完整列表（你看到的 mcp__服务名__工具名），不传就不动，传空数组就是都拿掉。和组装时一样按最小权限，只给这类活要用的那几个。
 - 配技能：代理要按某套流程干活时，正确做法是把那套流程的技能配给它，而不是把流程写进代理的描述。
 - 并行：parallel 传 true 它就能和别的会写文件、跑命令的代理同时干活，false 恢复排队，不传就不动。开之前先跟对方说一声，并想清楚：它会不会跟别的代理同时改同一批文件、共用同一个构建或安装目录？会就别开。对方说"让它跟别的一起跑""别排队了"就开，说"还是排着吧"就关。
 - 工具：tools 传它该有的 write、edit、bash 的完整列表，不传就不动。代理说缺工具、或者这类活现在要做组装时没有的事时用。加之前先跟对方说一声，还是按最小权限：只加这次要用的那一个，比如只是要跑测试就只加 bash。它现在没有的，才需要对方点头；拿不准就先问对方。
@@ -115,6 +118,10 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 						}),
 					),
 					parallel: Type.Optional(Type.Boolean({ description: "开不开并行：true 开、false 关，不传就不动" })),
+					description: Type.Optional(Type.String({ description: "新的完整简介，600 字以内；不改就不传" })),
+					mcp_tools: Type.Optional(
+						Type.Array(Type.String(), { description: "它该有的 MCP 工具完整列表，比如 mcp__lark__list_messages；不传就不动，传空数组就是都拿掉" }),
+					),
 				}),
 				async execute(_id, params) {
 					const agent = findAgent(params.agent);
@@ -129,8 +136,18 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 					const parallel = params.parallel === undefined ? agent.parallel === true : params.parallel === true && agent.tools.length > 0;
 					// Tools come as the full list; names that are not optional built-in tools are dropped.
 					const tools = params.tools === undefined ? agent.tools : [...new Set(params.tools)];
+					// MCP tools come as the full list too, checked against what she can hand out; unknown ones are told back.
+					let mcp = agent.mcp;
+					let refusedMcp: string[] = [];
+					if (params.mcp_tools !== undefined) {
+						const asked = mcpByServer(params.mcp_tools);
+						const binding = checkBinding([], asked.mcp);
+						mcp = binding.mcp;
+						refusedMcp = [...asked.unknown, ...binding.refused];
+					}
+					const description = params.description?.trim() ? params.description : agent.description;
 					try {
-						saveAgent({ ...agent, skills, tools, parallel });
+						saveAgent({ ...agent, description, skills, tools, mcp, parallel });
 					} catch (error) {
 						return text(`没改成：${errorText(error)}`);
 					}
@@ -145,7 +162,12 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 				const wantsParallel = params.parallel === true && tools.length === 0;
 				const parallelNote = wantsParallel ? "\n它是只读的，本来就不用排队，并行开关没存。" : "";
 				const parallelState = parallel ? "\n它是并行的，不跟别的写代理排队。" : "";
-				return text(`${agent.name} 现在配着：${now}。${toolNote ? `\n工具${toolNote}。` : ""}${parallelState}${skipped}${parallelNote}`);
+				const saved = findAgent(agent.id);
+				const mcpNow = saved ? mcpToolNames(saved) : [];
+				const mcpNote = params.mcp_tools === undefined ? "" : `\nMCP 工具：${mcpNow.length ? mcpNow.join("、") : "没有"}。`;
+				const mcpSkipped = refusedMcp.length ? `\n这些 MCP 工具不是你能给的，没配上：${refusedMcp.join("、")}。` : "";
+				const descNote = params.description?.trim() ? "\n简介改好了。" : "";
+				return text(`${agent.name} 现在配着：${now}。${toolNote ? `\n工具${toolNote}。` : ""}${mcpNote}${descNote}${parallelState}${skipped}${mcpSkipped}${parallelNote}`);
 				},
 			}),
 		);

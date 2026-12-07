@@ -22,8 +22,12 @@ import {
 	type AgentDef,
 	bindable,
 	checkBinding,
+	DELETE_AGENT_TOOL,
 	findAgent,
+	mcpByServer,
+	mcpToolNames,
 	OPTIONAL_TOOLS,
+	removeAgent,
 	saveAgent,
 	listAgents,
 	READ_TOOLS,
@@ -174,6 +178,11 @@ export class Delegation {
 				this.save();
 			}
 		}
+	}
+
+	/** Tasks of one agent that are queued or running; an agent with any of them is not deleted. */
+	openTasksOf(agentId: string): TaskView[] {
+		return this.file.tasks.filter((record) => record.agentId === agentId && (record.status === "queued" || record.status === "running")).map(viewOf);
 	}
 
 	list(): TaskView[] {
@@ -604,6 +613,31 @@ export function delegationExtension(delegation: Delegation): ExtensionFactory {
 
 		pi.registerTool(
 			defineTool({
+				name: DELETE_AGENT_TOOL,
+				label: "删代理",
+				description:
+					"删掉一个你自己组装的代理，收不回。只在对方说不要它了、或者它已经被别的代理取代时用；删之前先跟对方说一句要删哪个。预置的和对方建的删不了。它还有在做或在排队的任务时也删不了，先用 stop_agent 停下。它配着的技能不会跟着删。",
+				parameters: Type.Object({ agent: Type.String({ description: "代理名称" }) }),
+				async execute(_id, params) {
+					const agent = findAgent(params.agent);
+					if (!agent) return text(`没有叫 ${params.agent} 的代理。`);
+					if (agent.by !== "serene") return text(`${agent.name} 不是你组装的，删不了；对方要删可以去 设置 > 代理 里删。`);
+					const open = delegation.openTasksOf(agent.id);
+					if (open.length) {
+						return text(`${agent.name} 还有任务没做完：${open.map((task) => `#${task.number}「${task.title}」`).join("、")}。先用 stop_agent 停下，再删。`);
+					}
+					try {
+						removeAgent(agent.id);
+					} catch (error) {
+						return text(`没删成：${errorText(error)}`);
+					}
+					return text(`删掉了 ${agent.name}。它以前的任务记录还在会话列表里。`);
+				},
+			}),
+		);
+
+		pi.registerTool(
+			defineTool({
 				name: "stop_agent",
 				label: "停下任务",
 				description: "停下一个还在做的任务。只在对方要你停，或者这件事已经不需要了的时候用。",
@@ -619,16 +653,7 @@ export function delegationExtension(delegation: Delegation): ExtensionFactory {
 /** 如心 putting an agent together: the MCP tools come as the names she sees (mcp__server__tool). */
 function assemble(params: { name: string; description: string; tools: string[]; skills: string[]; mcp_tools: string[]; parallel?: boolean }): string {
 	const can = bindable();
-	const mcp: Record<string, string[]> = {};
-	const unknown: string[] = [];
-	for (const full of new Set(params.mcp_tools)) {
-		const server = can.servers.find((item) => full.startsWith(`mcp__${item.name}__`));
-		if (!server) {
-			unknown.push(full);
-			continue;
-		}
-		(mcp[server.name] ??= []).push(full.slice(`mcp__${server.name}__`.length));
-	}
+	const { mcp, unknown } = mcpByServer(params.mcp_tools, can);
 	const binding = checkBinding(params.skills, mcp, can);
 	const refused = [...binding.refused, ...unknown];
 	let agent: AgentDef | undefined;
@@ -643,7 +668,7 @@ function assemble(params: { name: string; description: string; tools: string[]; 
 		"读文件、搜索、看目录",
 		...agent.tools,
 		...agent.skills.map((name) => `技能 ${name}`),
-		...Object.entries(agent.mcp).flatMap(([server, tools]) => tools.map((tool) => `mcp__${server}__${tool}`)),
+		...mcpToolNames(agent),
 	];
 	const skipped = refused.length ? `\n这些不是你能给的，没配上：${refused.join("、")}。` : "";
 	return `组装好了：${agent.name}，能用 ${gave.join("、")}。${skipped}\n它已经出现在「你的代理」里，对方也能在 设置 > 代理 里看到和修改它。现在用 delegate 把活派给它。`;
@@ -689,7 +714,9 @@ ${lines.join("\n")}
 - 要代理按某套流程干活：先把流程写成技能（已经有就直接用），再在 create_agent 的 skills 里带上它；代理已经组装好了就用 equip_agent 配上。别把整套流程塞进代理的描述。
 - 对方只是教你一套做法、没让你找人帮忙，那就只写技能，不用组装代理。
 - 流程变了改技能就行，配着它的代理下次干活自动按新的来，不用改代理。
-组装好的代理对方能在设置里改，也能删；删了就是对方不想要，别再组装一样的。`;
+- 你组装的代理不要了（对方说不用了，或者已经有别的代理取代它），用 delete_agent 删掉，删前说一句。预置的和对方建的你删不了。
+- 你组装的代理职责变了，用 equip_agent 的 description 改简介；要给它加减 MCP 工具，用 equip_agent 的 mcp_tools，传它该有的完整列表。
+组装好的代理对方能在设置里改，也能删；对方删了就是不想要，别再组装一样的。`;
 }
 
 function agentPrompt(agent: AgentDef): string {

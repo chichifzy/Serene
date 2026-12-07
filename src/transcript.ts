@@ -9,8 +9,8 @@ import type { BashRun } from "./bash.ts";
 
 /** One line of chat history as the page shows it: a message, a 修改记录 card, an action note or a task result. */
 export type ChatLine =
-	| { role: "user"; text: string; attachments?: ShownFocus[] }
-	| { role: "serene"; text: string }
+	| { role: "user"; text: string; attachments?: ShownFocus[]; at?: number }
+	| { role: "serene"; text: string; at?: number }
 	| { role: "changes"; files: FileChange[] }
 	| { role: "action"; action: Action }
 	| { role: "task"; task: TaskNote }
@@ -78,7 +78,10 @@ export function linesOf(branch: SessionEntry[], cwd: string): ChatLine[] {
 		if (Number.isFinite(item.at) && item.at > 0) last = item.at;
 		else item.at = last;
 	}
-	return lines.sort((a, b) => a.at - b.at).map(({ line }) => line);
+	// A message keeps its time, which the page shows when the pointer rests on its bubble.
+	return lines
+		.sort((a, b) => a.at - b.at)
+		.map(({ line, at }) => (line.role === "user" || line.role === "serene") && at > 0 ? { ...line, at } : line);
 }
 
 export function joinText(content: ReadonlyArray<{ type: string; text?: string }>): string {

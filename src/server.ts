@@ -314,7 +314,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 					text: stringField(body, "text"),
 					repeat: repeatOf(body.repeat),
 					at: numberField(body.at),
-					weekday: numberField(body.weekday),
+					// Checked against 0-6 in reminders.ts; only the shape is taken here.
+					weekdays: Array.isArray(body.weekdays) ? (body.weekdays as number[]) : undefined,
 					monthDay: numberField(body.monthDay),
 					hour: numberField(body.hour, 9),
 					minute: numberField(body.minute, 0),

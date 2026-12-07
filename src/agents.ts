@@ -17,6 +17,8 @@ export type OptionalTool = (typeof OPTIONAL_TOOLS)[number];
 /** 如心's tools for her agents; they only start, message, stop or assemble a task's agent, so they skip the approval gate. equip_agent, which adjusts one, is in SKILL_TOOLS (skill-tools.ts). */
 /** create_agent only writes agents.json; what the new agent does later still goes through the gate. */
 export const DELEGATION_TOOLS = ["delegate", "message_agent", "stop_agent", "create_agent"] as const;
+/** Deleting one of her agents cannot be undone, so it is not among the free tools above and goes through the gate. */
+export const DELETE_AGENT_TOOL = "delete_agent";
 
 /** Where a task stands; interrupted means the app quit while it ran. */
 export type TaskStatus = "queued" | "running" | "done" | "failed" | "stopped" | "interrupted";
@@ -231,6 +233,26 @@ export function bindable(): Bindable {
 		console.error("[serene] mcp for agents:", error instanceof Error ? error.message : String(error));
 	}
 	return { skills: listSkills().map((skill) => ({ name: skill.name, description: skill.description })), servers };
+}
+
+/**
+ * MCP tools as 如心 names them (mcp__server__tool), grouped by server the way an agent keeps them; names of no
+ * server she can hand out come back in `unknown`.
+ */
+export function mcpByServer(names: string[], can = bindable()): { mcp: Record<string, string[]>; unknown: string[] } {
+	const mcp: Record<string, string[]> = {};
+	const unknown: string[] = [];
+	for (const full of new Set(names)) {
+		const server = can.servers.find((item) => full.startsWith(`mcp__${item.name}__`));
+		if (!server) unknown.push(full);
+		else (mcp[server.name] ??= []).push(full.slice(`mcp__${server.name}__`.length));
+	}
+	return { mcp, unknown };
+}
+
+/** An agent's MCP tools in the names 如心 sees: mcp__server__tool. */
+export function mcpToolNames(agent: AgentDef): string[] {
+	return Object.entries(agent.mcp).flatMap(([server, tools]) => tools.map((tool) => `mcp__${server}__${tool}`));
 }
 
 /**
