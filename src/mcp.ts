@@ -30,6 +30,8 @@ export const MCP_LOG = join(DATA_DIR, "mcp.log");
 const TOOLS_FILE = join(DATA_DIR, "mcp-tools.json");
 /** The tool 如心 calls to put the add button above the input; it only shows a button, so it skips the approval gate. */
 export const OFFER_TOOL = "offer_tool_setup";
+/** 如心 looking at her MCP servers: names, whether each is on and connects, and its tools. Reads only. */
+export const MCP_STATUS_TOOL = "list_mcp_servers";
 
 const SERVER_NAME = /^[A-Za-z0-9_-]+$/;
 const MAX_SERVERS = 50;
@@ -489,9 +491,48 @@ function friendlyConfigError(error: string): string {
 
 // ---- 如心's side ----
 
+/**
+ * The servers as 如心 is told them. No command, address or headers: they may hold tokens, and she only needs to know
+ * what she has and why something does not work.
+ */
+export function describeServers(): string {
+	let views: ServerView[];
+	try {
+		views = serverViews();
+	} catch (error) {
+		return `读不了 MCP 配置：${errorText(error)}`;
+	}
+	if (views.length === 0) return "现在一个 MCP 服务都没有。对方可以在 设置 > MCP 里添加。";
+	const word: Record<ServerStatus, string> = { ok: "连得上", checking: "正在连接，稍后再看", off: "已关闭", error: "连不上" };
+	return views
+		.map((view) => {
+			const head = `## ${view.name}｜${word[view.status]}${view.error ? `：${view.error}` : ""}`;
+			if (view.tools.length === 0) return `${head}\n（还没列出工具）`;
+			const on = view.tools.filter((tool) => tool.enabled);
+			const off = view.tools.filter((tool) => !tool.enabled);
+			const lines = on.map((tool) => `- mcp__${view.name}__${tool.name}：${clip(tool.description.replace(/\s+/g, " "), 120)}`);
+			const hidden = off.length ? `\n对方关掉的工具（你用不了）：${off.map((tool) => tool.name).join("、")}` : "";
+			return `${head}\n${lines.join("\n") || "（工具都被关掉了）"}${hidden}`;
+		})
+		.join("\n\n");
+}
+
 /** The tool with which 如心 offers the add button when she is asked to use something she has no tool for. */
 export function mcpOfferExtension(offer: (what: string) => void): ExtensionFactory {
 	return (pi) => {
+		pi.registerTool(
+			defineTool({
+				name: MCP_STATUS_TOOL,
+				label: "看 MCP",
+				description:
+					"看看你有哪些 MCP 服务：每个开没开、连不连得上（连不上的会带原因），以及它的工具列表和用途，对方关掉的工具也会列出来。对方问你装了哪些工具、某个服务能干什么，或者某个 MCP 工具用不了、找不到时先用它查。只看不改；要加、删、改服务或开关工具，请对方去 设置 > MCP。",
+				parameters: Type.Object({}),
+				async execute() {
+					return { content: [{ type: "text", text: describeServers() }], details: undefined };
+				},
+			}),
+		);
+
 		pi.registerTool(
 			defineTool({
 				name: OFFER_TOOL,

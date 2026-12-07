@@ -65,6 +65,10 @@ export function actionOf(toolName: string, args: unknown, cwd: string): Action |
 			return { verb: "派给了", target: `${text("agent") ?? "代理"}「${text("title") ?? "一件事"}」`, detail: text("task") };
 		case "create_agent":
 			return { verb: "招募了", target: text("name") ?? "一个代理", detail: text("description") };
+		case "delete_agent":
+			return { verb: "删掉了", target: `代理 ${text("agent") ?? ""}`.trim() };
+		case "list_mcp_servers":
+			return { verb: "看了", target: "MCP 服务" };
 		case "message_agent":
 			return { verb: "补充给了", target: `任务 #${String(input.task ?? "")}`, detail: text("message") };
 		case "stop_agent":
@@ -83,12 +87,17 @@ export function actionOf(toolName: string, args: unknown, cwd: string): Action |
 			const skills = list("add") + list("remove") > 0;
 			const tools = input.tools !== undefined;
 			const parallel = input.parallel !== undefined;
-			if (!skills && !tools && !parallel) return { verb: "看了", target: name };
-			return { verb: "调整了", target: `${name} 的 ${[skills ? "技能" : "", tools ? "工具" : "", parallel ? "并行" : ""].filter(Boolean).join("、")}` };
+			const about = typeof input.description === "string" && input.description.trim() !== "";
+			const mcp = input.mcp_tools !== undefined;
+			const parts = [about ? "简介" : "", skills ? "技能" : "", tools ? "工具" : "", mcp ? "MCP 工具" : "", parallel ? "并行" : ""].filter(Boolean);
+			if (!parts.length) return { verb: "看了", target: name };
+			return { verb: "调整了", target: `${name} 的 ${parts.join("、")}` };
 		}
 		// Her reminders: "如心 创建了 提醒事项", with the what on hover.
 		case "set_reminder":
 			return { verb: "创建了", target: "提醒事项", detail: text("text") };
+		case "update_reminder":
+			return { verb: "修改了", target: "提醒事项", detail: text("text") };
 		case "list_reminders":
 			return { verb: "看了", target: "提醒事项" };
 		case "delete_reminder":
