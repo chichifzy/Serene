@@ -129,6 +129,11 @@ if (IN_SHELL) {
 	process.stdin.resume();
 }
 
+/** A reminder's text as the approval for a missed one names it. */
+function clipped(text: string): string {
+	return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+}
+
 function shutdown(): void {
 	killRunning();
 	stopReminders();
@@ -527,8 +532,9 @@ async function start(next: Connection): Promise<void> {
 		delegation.mainReady();
 		// Reminders fire into whoever runs now; started once the companion exists, stopped when it goes.
 		startReminders({
-			fire: (text) => {
-				companion?.reminderFired(text);
+			// A late one carries what it was and how late, so the gate asks before she acts on it.
+			fire: (text, reminder, missed) => {
+				companion?.reminderFired(text, missed ? `${clipped(reminder.text)}（${missed}）` : undefined);
 			},
 		});
 	} catch (error) {

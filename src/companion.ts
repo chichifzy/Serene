@@ -29,7 +29,7 @@ import { focusExtension, type FocusItem, migrateFocusMessages, withAttachments }
 import { MCP_LOG, loadedMcpConfig, mcpOfferExtension } from "./mcp.ts";
 import { memoryExtension } from "./memory-extension.ts";
 import { personaPrompt } from "./persona.ts";
-import { remindersExtension } from "./reminders.ts";
+import { MISSED_REMINDER, remindersExtension } from "./reminders.ts";
 import { skillToolsExtension } from "./skill-tools.ts";
 import { PRESET_SKILLS_DIR } from "./skills.ts";
 import { type ChatLine, joinText, linesOf, type Shown } from "./transcript.ts";
@@ -290,12 +290,12 @@ export class Companion {
 	 * Hands her a message from her agents. Idle, it starts a turn of hers, so she speaks first; busy, it joins her
 	 * run before her next step. The page shows one line per task it reports.
 	 */
-	deliver(text: string, tasks: TaskNote[]): void {
+	deliver(text: string, tasks: TaskNote[], extra: Record<string, unknown> = {}): void {
 		for (const task of tasks) this.emit({ type: "task", task });
 		const run = (async () => {
 			await this.reloaded;
 			await this.session.sendCustomMessage(
-				{ customType: TASK_RESULT, content: text, display: true, details: { tasks } },
+				{ customType: TASK_RESULT, content: text, display: true, details: { ...extra, tasks } },
 				{ triggerTurn: true, deliverAs: "steer" },
 			);
 		})();
@@ -310,9 +310,12 @@ export class Companion {
 		this.deliver(text, []);
 	}
 
-	/** A reminder came due: same path, so she brings it up as if she thought of it herself. */
-	reminderFired(text: string): void {
-		this.deliver(text, []);
+	/**
+	 * A reminder came due: same path, so she brings it up as if she thought of it herself. A missed one is marked,
+	 * so the approval gate holds her next action until the user says it is still wanted.
+	 */
+	reminderFired(text: string, missed?: string): void {
+		this.deliver(text, [], missed ? { [MISSED_REMINDER]: missed } : {});
 	}
 
 	/** Stops work and detaches from the session. */

@@ -7,7 +7,7 @@ import { BASH_TOOLS } from "./bash.ts";
 import { OFFER_TOOL } from "./mcp.ts";
 import { DELEGATION_TOOLS } from "./agents.ts";
 import { MEMORY_TOOLS } from "./memory-extension.ts";
-import { REMINDER_TOOLS } from "./reminders.ts";
+import { missedReminderOf, REMINDER_TOOLS } from "./reminders.ts";
 import { SKILL_TOOLS } from "./skill-tools.ts";
 import { commandRisk, readRisk, writeRisk } from "./risk.ts";
 
@@ -46,6 +46,11 @@ const FREE_TOOLS = new Set<string>([
 	// Writing, changing and equipping only touch her own skills and agents; deleting one cannot be undone, so it asks.
 	...SKILL_TOOLS.filter((tool) => tool !== "delete_skill"),
 ]);
+/**
+ * What 如心 may still do about a missed reminder before the user confirms it: talk, ask, keep memory, look up or
+ * tidy her reminders. Routing tools pass too, since every call they make comes back through this gate.
+ */
+const TALK_TOOLS = new Set<string>(["codemode", "tool_search", ASK_TOOL, ...MEMORY_TOOLS, ...REMINDER_TOOLS]);
 const READ_TOOLS = new Set<string>(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set<string>(["write", "edit"]);
 const DETAIL_LIMIT = 1200;
@@ -57,6 +62,11 @@ export class ApprovalGate {
 	private readonly events: ApprovalEvents;
 	private readonly trust: () => TrustLevel;
 	private nextId = 1;
+	/**
+	 * Missed reminders handed to 如心's main session in the current run, waiting for the user to say they are still
+	 * wanted. "declined" once the user said no: the rest of the run does nothing about them.
+	 */
+	private missed: { reminders: string[]; declined: boolean } | undefined;
 
 	/** `trust` is read on every call, so a change in settings applies to the very next action. */
 	constructor(events: ApprovalEvents, trust: () => TrustLevel) {
@@ -70,7 +80,22 @@ export class ApprovalGate {
 	 */
 	extension(actor = "如心", from?: { task: string; agent: string }): ExtensionFactory {
 		return (pi) => {
+			// Only 如心's own session hears reminders; her agents act on her calls, which already passed here.
+			if (!from) {
+				pi.on("message_end", (event) => {
+					const missed = missedReminderOf(event.message);
+					if (missed === undefined) return undefined;
+					this.missed ??= { reminders: [], declined: false };
+					this.missed.reminders.push(missed);
+					return undefined;
+				});
+				// The question is about this run's reminders; the next run starts clean.
+				pi.on("agent_settled", () => {
+					this.missed = undefined;
+				});
+			}
 			pi.on("tool_call", async (event, ctx) => {
+				if (!from && this.missed && !TALK_TOOLS.has(event.toolName)) return this.confirmMissed(event, ctx.cwd, actor, ctx.signal);
 				if (FREE_TOOLS.has(event.toolName)) return undefined;
 				const risk = riskOf(event, ctx.cwd);
 				if (risk === undefined && !asksAt(event.toolName, this.trust())) return undefined;
@@ -79,6 +104,41 @@ export class ApprovalGate {
 				return { block: true, reason: "用户点了拒绝，这次操作没有执行。" };
 			});
 		};
+	}
+
+	/**
+	 * The first action 如心 takes after a missed reminder asks the user, at any trust level, whether it is still
+	 * wanted. One yes lets this call through, risky or not, since the user just saw it, and the rest of the run goes
+	 * back to the usual rules. A no blocks this call and every later one in the run.
+	 */
+	private async confirmMissed(
+		event: ToolCallEvent,
+		cwd: string,
+		actor: string,
+		signal: AbortSignal | undefined,
+	): Promise<{ block: true; reason: string } | undefined> {
+		const missed = this.missed!;
+		if (missed.declined) return { block: true, reason: "对方说了这个错过的提醒不用再做，这次操作没有执行。别再做跟它有关的事了。" };
+		const action = await describe(event, cwd, actor);
+		const risk = riskOf(event, cwd);
+		const listed = missed.reminders.map((item) => `· ${item}`).join("\n");
+		const approved = await this.ask(
+			{
+				...action,
+				title: `错过的提醒，还要做吗？${action.title}`,
+				detail: `${listed}\n\n${action.change ? action.detail : clip(action.detail)}`,
+				risk,
+			},
+			signal,
+		);
+		// The page may have been answered after the run already settled and cleared it.
+		if (this.missed !== missed) return approved ? undefined : { block: true, reason: "用户点了拒绝，这次操作没有执行。" };
+		if (approved) {
+			this.missed = undefined;
+			return undefined;
+		}
+		missed.declined = true;
+		return { block: true, reason: "对方说这个错过的提醒不用再做了，这次操作没有执行。应一声就好，别换个办法再试。" };
 	}
 
 	/** Answers a pending request; false when the id is unknown or already answered. */
@@ -96,6 +156,7 @@ export class ApprovalGate {
 
 	/** Rejects what 如心's main session still has open, used when it is replaced; agents' requests stay. */
 	rejectAll(): void {
+		this.missed = undefined;
 		for (const [id, resolve] of [...this.pending]) if (!this.openRequests.get(id)?.from) resolve(false);
 	}
 
