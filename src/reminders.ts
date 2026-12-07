@@ -50,13 +50,29 @@ interface ReminderFile {
 	reminders: Reminder[];
 }
 
-/** What fires a reminder: hand its text to 如心, starting a turn of hers when she is idle. */
+/**
+ * What fires a reminder: hand its text to 如心, starting a turn of hers when she is idle. `missed` is set when it
+ * fires late (the app was closed or the Mac asleep at its time), saying when it was due and how late it is.
+ */
 export interface ReminderEvents {
-	fire(text: string, reminder: Reminder): void;
+	fire(text: string, reminder: Reminder, missed?: string): void;
+}
+
+/**
+ * Key in the details of the message that hands 如心 a missed reminder; its value says which one and how late, so the
+ * approval gate can ask the user whether it is still wanted before she acts on it.
+ */
+export const MISSED_REMINDER = "missedReminder";
+
+/** The missed reminder a session message handed 如心, as the approval asks about it; undefined for any other message. */
+export function missedReminderOf(message: unknown): string | undefined {
+	const value = message as { role?: unknown; details?: Record<string, unknown> } | undefined;
+	const missed = value?.role === "custom" ? value.details?.[MISSED_REMINDER] : undefined;
+	return typeof missed === "string" && missed ? missed : undefined;
 }
 
 /** The tick's own view of who fires; the server sets it to whoever runs now. */
-let firer: ((text: string, reminder: Reminder) => void) | undefined;
+let firer: ((text: string, reminder: Reminder, missed?: string) => void) | undefined;
 let timer: ReturnType<typeof setInterval> | undefined;
 let file: ReminderFile | undefined;
 
@@ -64,7 +80,7 @@ let file: ReminderFile | undefined;
 export function startReminders(events: ReminderEvents): void {
 	firer = events.fire;
 	if (timer) clearInterval(timer);
-	// The first check runs right away: a reminder due while the app was closed is caught on startup.
+	// The first check runs right away: a reminder due while the app was closed fires late, on startup.
 	timer = setInterval(() => void tick(events), TICK_MS);
 	void tick(events);
 }
@@ -149,20 +165,17 @@ function clamp(value: unknown, low: number, high: number, fallback: number): num
 
 // ---- when a reminder fires ----
 
-/** Fires every reminder whose time came; a firing one moves to its next occurrence or, one-off, marks done. */
+/**
+ * Fires every reminder whose time came, however long ago; a firing one moves to its next occurrence or, one-off,
+ * marks done. Past the grace window it fires as missed: a repeating one that missed several times fires once.
+ */
 async function tick(events: ReminderEvents): Promise<void> {
 	const now = Date.now();
 	let fired = false;
 	for (const reminder of liveReminders()) {
 		if (now < reminder.at) continue;
-		if (now - reminder.at > GRACE_MS && missedOnRestart(reminder, now)) {
-			// The app was closed when this was due; catch up on the next occurrence rather than firing a stale one.
-			moveOn(reminder, now);
-			fired = true;
-			continue;
-		}
-		const text = firingText(reminder);
-		events.fire(text, reminder);
+		const missed = now - reminder.at > GRACE_MS ? missedText(reminder.at, now) : undefined;
+		events.fire(firingText(reminder, missed), reminder, missed);
 		moveOn(reminder, now);
 		fired = true;
 	}
@@ -175,11 +188,12 @@ async function tick(events: ReminderEvents): Promise<void> {
 	if (fired) save();
 }
 
-/** Whether the due time passed while the app was not running: it fired nowhere and nobody saw it. */
-function missedOnRestart(reminder: Reminder, now: number): boolean {
-	// A repeating reminder due more than one interval ago was missed while the app was closed; a one-off past
-	// its grace window too. The first tick after startup sees these; later ticks are only ever late by one tick.
-	return now - reminder.at > GRACE_MS * 2 && reminder.repeat === "once";
+/** When a late reminder was due and how late it is: "原定 12/5 08:00，晚了 2 天". */
+function missedText(due: number, now: number): string {
+	const time = new Date(due).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+	const minutes = Math.round((now - due) / 60_000);
+	const lag = minutes < 60 ? `${minutes} 分钟` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} 小时` : `${Math.round(minutes / 1440)} 天`;
+	return `原定 ${time}，晚了 ${lag}`;
 }
 
 /** Moves a fired reminder to its next occurrence, or marks a one-off as fired. */
@@ -191,13 +205,22 @@ function moveOn(reminder: Reminder, now: number): void {
 	reminder.at = nextAfter(reminder, Math.max(now, reminder.at));
 }
 
-/** What 如心 reads when a reminder fires. */
-function firingText(reminder: Reminder): string {
-	const when = reminder.repeat === "once" ? "定时到了" : `${repeatWord(reminder.repeat)}的定时到了`;
+/** What 如心 reads when a reminder fires; a missed one says so and how its actions wait for the user. */
+function firingText(reminder: Reminder, missed?: string): string {
 	const note =
 		reminder.repeat === "once"
 			? "这是一次性提醒，做完这件事后记得用 delete_reminder 把它删掉。"
 			: "这是循环提醒，不用删，做完说一声就行。";
+	if (missed) {
+		const kind = reminder.repeat === "once" ? "" : `${repeatWord(reminder.repeat)}的`;
+		return (
+			`（补发）你之前定的${kind}提醒没能按时提醒，${missed}：${reminder.text}\n` +
+			"先跟对方说一声这是迟到的提醒。只是提醒对方的话，直接说就行；要动手做事（跑命令、看或改文件、派代理、用工具），" +
+			"系统会先弹出确认问对方还要不要做，对方同意了再接着做；拒绝了就别做了，也别换个办法再试，应一声就好。\n" +
+			note
+		);
+	}
+	const when = reminder.repeat === "once" ? "定时到了" : `${repeatWord(reminder.repeat)}的定时到了`;
 	return `（${when}）你之前定的提醒：${reminder.text}\n${note}`;
 }
 
