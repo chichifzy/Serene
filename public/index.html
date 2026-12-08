@@ -37,7 +37,11 @@
 	.msg.serene { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-top-left-radius: 4px; }
 	.msg.user { align-self: flex-end; background: var(--me); border-top-right-radius: 4px; }
 	/* When a message was sent, in small grey type beside its bubble while the pointer rests on it. */
-	.msg { position: relative; }
+	/* z-index makes each bubble its own stacking context, so the row strip below stays under its text and links. */
+	.msg { position: relative; z-index: 0; }
+	/* An invisible strip across the whole row, so the pointer anywhere beside a bubble counts as on it: the time and
+	   the copy button show for the row. main clips it at its edges (overflow-x: hidden). */
+	.msg::before { content: ""; position: absolute; top: 0; bottom: 0; left: -100vw; right: -100vw; z-index: -1; }
 	/* Always there but transparent, so it can fade both ways; a pseudo-element made only on hover could not fade out. */
 	.msg[data-time]::after { content: attr(data-time); position: absolute; bottom: 3px; font-size: 11px; line-height: 1; font-weight: normal; color: var(--muted); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .2s ease; }
 	.msg[data-time]:hover::after { opacity: 1; }
@@ -45,6 +49,17 @@
 	.msg.user[data-time]::after { right: calc(100% + 6px); }
 	/* A report card is nearly as wide as the chat, so its time sits in its own bottom padding instead. */
 	.msg.serene.report[data-time]::after { left: auto; right: 12px; bottom: 2px; font-size: 10.5px; }
+	/* The copy button above the time, fading in and out with it. Its box reaches right up to the bubble, so the
+	   pointer can move onto it without leaving the bubble's hover. */
+	.msg-copy { position: absolute; bottom: 16px; width: 26px; height: 20px; padding: 0; border: none; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .2s ease, color .15s; user-select: none; }
+	.msg:hover .msg-copy { opacity: 1; pointer-events: auto; }
+	.msg-copy:hover { color: var(--text); }
+	.msg-copy.done { color: var(--accent); }
+	.msg-copy svg { width: 14px; height: 14px; display: block; pointer-events: none; }
+	.msg.serene .msg-copy { left: 100%; padding-left: 6px; justify-items: start; }
+	.msg.user .msg-copy { right: 100%; padding-right: 6px; justify-items: end; }
+	/* A report card has its time inside, so the button sits outside at the bottom, where the time would be. */
+	.msg.serene.report .msg-copy { bottom: 2px; }
 	.note { align-self: center; font-size: 12px; color: var(--muted); }
 	.note.error { color: var(--danger); }
 	/* What she did with a tool: a quiet centered line between the bubbles. */
@@ -294,6 +309,44 @@
 	.link.confirm, .link.confirm:hover { color: var(--danger); }
 	.empty { text-align: center; font-size: 13px; color: var(--muted); padding: 22px 12px; line-height: 1.7; border: 1px dashed var(--line); border-radius: 12px; }
 
+	/* 设置 > 记忆: two tiles, export and import; one dialog lists the parts to pick for either. */
+	.step.memory { max-width: 460px; gap: 12px; }
+	.memory-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+	.memory-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 16px 16px 15px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); transition: border-color .15s, box-shadow .2s, transform .2s; }
+	.memory-tile:hover { border-color: #cfdcd3; box-shadow: 0 6px 18px rgba(91, 127, 110, .1); transform: translateY(-1px); }
+	.memory-tile:active { transform: none; }
+	.memory-tile .glyph { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); margin-bottom: 8px; }
+	.memory-tile .glyph svg { width: 18px; height: 18px; display: block; }
+	.memory-tile b { font-weight: 500; font-size: 14.5px; }
+	.memory-tile span { font-size: 12px; color: var(--muted); line-height: 1.5; }
+	.memory-now { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 14px; }
+	.memory-now .row { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; font-size: 13px; }
+	.memory-now .row + .row { border-top: 1px solid var(--line); }
+	.memory-now .row .what { flex: none; width: 64px; color: var(--muted); font-size: 12.5px; }
+	.memory-now .row .val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.memory-now .row .size { flex: none; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+	/* A part to export or import: a whole-row toggle with its own check. */
+	.part-list { display: flex; flex-direction: column; gap: 8px; }
+	.part { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 11px 13px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); transition: border-color .15s, background .15s; }
+	.part:hover { border-color: #cfcac0; }
+	.part[aria-pressed="true"] { border-color: var(--accent); background: #f5f9f6; }
+	.part:disabled { opacity: .45; }
+	.part .glyph { flex: none; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; background: var(--bg); color: var(--muted); transition: background .15s, color .15s; }
+	.part[aria-pressed="true"] .glyph { background: var(--accent-soft); color: var(--accent); }
+	.part .glyph svg { width: 17px; height: 17px; display: block; }
+	.part .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+	.part .body b { font-weight: 500; font-size: 13.5px; }
+	.part .body span { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+	.part .body .warn { color: #a5803a; }
+	.part .check { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid #cfcac0; display: grid; place-items: center; color: #fff; transition: background .15s, border-color .15s; }
+	.part .check svg { width: 11px; height: 11px; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .2s cubic-bezier(.3, .8, .4, 1.4); }
+	.part[aria-pressed="true"] .check { background: var(--accent); border-color: var(--accent); }
+	.part[aria-pressed="true"] .check svg { opacity: 1; transform: none; }
+	.part-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: -2px; }
+	.part-file { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); background: var(--bg); border-radius: 9px; padding: 7px 10px; margin-top: -2px; }
+	.part-file b { color: var(--text); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.part-file svg { width: 15px; height: 15px; flex: none; color: var(--accent); }
+
 	/* The paste dialog, from the MCP page or from the button 如心 puts above the input. */
 	.overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: rgba(43, 42, 40, .16); animation: fade .18s ease both; }
 	.dialog { width: 100%; max-width: 440px; max-height: 100%; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px 14px; box-shadow: 0 14px 40px rgba(43, 42, 40, .16); display: flex; flex-direction: column; gap: 10px; animation: pop .22s cubic-bezier(.2, .9, .3, 1.2) both; }
@@ -471,9 +524,24 @@
 		<div class="mcp-list" id="reminderList"></div>
 		<div class="hint" id="reminderHint"></div>
 	</div>
+	<div class="step memory hidden" id="stepMemory">
+		<div class="memory-tiles">
+			<button class="memory-tile" id="memoryExport">
+				<span class="glyph"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12.5V3.5M6.5 7 10 3.5 13.5 7"/><path d="M4 11.5v3A2 2 0 0 0 6 16.5h8a2 2 0 0 0 2-2v-3"/></svg></span>
+				<b>导出</b><span>打包成一个 zip，换电脑或留个底</span>
+			</button>
+			<button class="memory-tile" id="memoryImport">
+				<span class="glyph"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9M6.5 9 10 12.5 13.5 9"/><path d="M4 11.5v3A2 2 0 0 0 6 16.5h8a2 2 0 0 0 2-2v-3"/></svg></span>
+				<b>导入</b><span>从导出的 zip 里挑想要的放回来</span>
+			</button>
+		</div>
+		<div class="memory-now" id="memoryNow"></div>
+		<div class="hint" id="memoryHint"></div>
+	</div>
 	<nav class="tabs hidden" id="setupTabs">
 		<button data-page="key">连接</button>
 		<button data-page="model">模型</button>
+		<button data-page="memory">记忆</button>
 		<button data-page="trust">信任度</button>
 		<button data-page="mcp">MCP</button>
 		<button data-page="skill">Skill</button>
@@ -573,6 +641,18 @@
 		</div>
 		<div class="found" id="reminderFound"></div>
 		<div class="actions"><button id="reminderCancel">取消</button><button class="primary" id="reminderSave">保存</button></div>
+	</div>
+</div>
+
+<div class="overlay hidden" id="partsDialog">
+	<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="partsDialogTitle">
+		<h2 id="partsDialogTitle">导出</h2>
+		<div class="sub" id="partsDialogSub"></div>
+		<div class="part-file hidden" id="partsFile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M5 2.5h6.5L15.5 6.5v11H5Z"/><path d="M11.5 2.5v4h4M9 6v1.5M9 9.5V11M9 13h1.6v2H9Z"/></svg><b id="partsFileName"></b><span id="partsFileDate"></span></div>
+		<div class="part-head"><span>选要带上的</span><button class="link" id="partsAll">全选</button></div>
+		<div class="part-list" id="partsList"></div>
+		<div class="found" id="partsFound"></div>
+		<div class="actions"><button id="partsCancel">取消</button><button class="primary" id="partsGo">导出</button></div>
 	</div>
 </div>
 
@@ -725,7 +805,7 @@ function setTitle(text) {
 }
 
 function showKeyStep() {
-	conceal($("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
 	setTitle("注入灵魂");
 	// "下一步" walks the first setup; entering settings from the chat is about changing this one thing.
 	$("keyNext").textContent = ui.ready ? "开始连接" : "下一步";
@@ -742,7 +822,7 @@ function showKeyStep() {
 }
 
 function showModelStep() {
-	conceal($("stepKey"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepKey"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
 	setTitle("注入灵魂");
 	// Same distinction as the key step: the first setup walks on, a settings visit just confirms the choice.
 	$("modelNext").textContent = ui.ready ? "确认" : "下一步";
@@ -796,7 +876,7 @@ const TRUST_LEVELS = [
 ];
 
 function showTrustStep() {
-	conceal($("stepKey"), $("stepModel"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepKey"), $("stepModel"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
 	setTitle("你相信我吗");
 	$("trustRange").value = String(ui.trust);
 	renderTrust(ui.trust);
@@ -947,11 +1027,13 @@ $("chat").addEventListener("mouseover", (event) => {
 function addLine(role, text, animate = true, at = Date.now()) {
 	const el = document.createElement("div");
 	el.className = "msg " + role + (animate ? entering("pop") : "");
+	el.dataset.text = text;
 	if (at) {
 		el.dataset.at = String(at);
 		el.dataset.time = messageTime(at);
 	}
 	el.textContent = text;
+	addCopyButton(el);
 	chatBox().appendChild(el);
 	scrollDown();
 	return el;
@@ -1157,20 +1239,56 @@ function codeBlock(text, lang, closed) {
 	return wrap;
 }
 
-async function copyCode(text, button) {
-	let ok = false;
+/** Puts text on the clipboard; falls back to a hidden textarea where the clipboard API is refused. */
+async function writeClipboard(text) {
 	try {
 		await navigator.clipboard.writeText(text);
-		ok = true;
+		return true;
 	} catch {
 		const area = document.createElement("textarea");
 		area.value = text;
 		area.style.cssText = "position:fixed;opacity:0";
 		document.body.append(area);
 		area.select();
-		ok = document.execCommand("copy");
+		const ok = document.execCommand("copy");
 		area.remove();
+		return ok;
 	}
+}
+
+const COPY_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.2V3.5a1.3 1.3 0 0 0-1.3-1.3H4a1.8 1.8 0 0 0-1.8 1.8v5.2c0 .7.6 1.3 1.3 1.3h.3" stroke-linecap="round"/></svg>';
+const COPIED_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>';
+
+/**
+ * The copy button of one bubble, shown on hover above its time. It copies what the bubble was made from: your words
+ * as typed, her reply as the Markdown it was rendered from, not the rendered text.
+ */
+function addCopyButton(bubble) {
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "msg-copy";
+	button.title = "复制";
+	button.setAttribute("aria-label", "复制这条消息");
+	// Fixed markup of our own; no message text goes through innerHTML here.
+	button.innerHTML = COPY_ICON;
+	button.addEventListener("click", async (event) => {
+		event.stopPropagation();
+		const ok = await writeClipboard(bubble.dataset.text ?? bubble.textContent ?? "");
+		button.innerHTML = ok ? COPIED_ICON : COPY_ICON;
+		button.classList.toggle("done", ok);
+		button.title = ok ? "已复制" : "复制失败";
+		clearTimeout(button.reset);
+		button.reset = setTimeout(() => {
+			button.innerHTML = COPY_ICON;
+			button.classList.remove("done");
+			button.title = "复制";
+		}, 1500);
+	});
+	bubble.append(button);
+}
+
+async function copyCode(text, button) {
+	const ok = await writeClipboard(text);
 	button.textContent = ok ? "已复制" : "复制失败";
 	button.classList.toggle("done", ok);
 	clearTimeout(button.reset);
@@ -1312,7 +1430,13 @@ function showReply(text, bubbles, typing, animate = true, at = undefined) {
 			el.dataset.text = part;
 			renderMarkdown(part, el);
 		}
-		el.classList.toggle("typing", typing && i === parts.length - 1);
+		const typingHere = typing && i === parts.length - 1;
+		el.classList.toggle("typing", typingHere);
+		// The copy button comes once the bubble is whole: the typing cursor sits on the bubble's last child, and
+		// rendering replaces the children, the button with them.
+		const button = el.querySelector(":scope > .msg-copy");
+		if (typingHere) button?.remove();
+		else if (!button) addCopyButton(el);
 	});
 	for (const el of bubbles.splice(parts.length)) el.remove();
 	scrollDown();
@@ -2371,7 +2495,7 @@ function el(tag, className, text) {
 }
 
 function showMcpStep() {
-	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepKey"), $("stepModel"), $("stepTrust"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
 	setTitle("我能用的工具");
 	setHint("mcpHint", "");
 	reveal($("stepMcp"), $("backBtn"));
@@ -2697,7 +2821,7 @@ $("modelFilter").addEventListener("input", () => {
 const skillUi = { busy: false, editing: "" };
 
 function showSkillStep() {
-	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepAgent"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepAgent"), $("stepReminder"));
 	setTitle("我会的技能");
 	setHint("skillHint", "");
 	reveal($("stepSkill"), $("backBtn"));
@@ -2871,7 +2995,7 @@ const reminderUi = { busy: false, editing: "" };
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
 function showReminderStep() {
-	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
 	setTitle("提醒");
 	setHint("reminderHint", "");
 	reveal($("stepReminder"), $("backBtn"));
@@ -3094,6 +3218,230 @@ $("reminderSave").onclick = saveReminder;
 $("reminderRepeat").addEventListener("change", syncReminderRepeat);
 $("reminderDialog").addEventListener("mousedown", (event) => {
 	if (event.target === $("reminderDialog")) closeReminderDialog();
+});
+
+// ---- 记忆: export what 如心 keeps into a zip, and bring chosen parts of one back ----
+
+const PART_INFO = {
+	chat: {
+		name: "聊天记录",
+		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3.5 5.5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-3.5 3v-3h0a2 2 0 0 1-2-2Z"/></svg>',
+	},
+	memory: {
+		name: "记忆",
+		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16.5s-6-3.6-6-8.2A3.3 3.3 0 0 1 10 6.4a3.3 3.3 0 0 1 6 1.9c0 4.6-6 8.2-6 8.2Z"/></svg>',
+	},
+	agents: {
+		name: "代理记录",
+		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6.5" width="12" height="9" rx="2.5"/><path d="M10 3.5v3M7.5 10.5v1M12.5 10.5v1"/></svg>',
+	},
+};
+const PART_ORDER = ["chat", "memory", "agents"];
+const CHECK_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.5 6.2 2.3 2.3 4.7-5"/></svg>';
+/** mode is "export" or "import"; staged is the zip picked for import, as /api/backup/pick described it. */
+const memoryUi = { busy: false, mode: "export", local: [], staged: null, picked: new Set() };
+
+function showMemoryStep() {
+	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
+	setTitle("记忆");
+	setHint("memoryHint", "");
+	reveal($("stepMemory"), $("backBtn"));
+	renderTabs("memory");
+	loadMemorySummary();
+}
+
+async function loadMemorySummary() {
+	try {
+		memoryUi.local = (await api("/api/backup/summary", {})).parts;
+		renderMemoryNow();
+	} catch (error) {
+		setHint("memoryHint", error.message, "error");
+	}
+}
+
+/** The card under the tiles: how much of each part there is right now. */
+function renderMemoryNow() {
+	const rows = PART_ORDER.map((part) => {
+		const summary = memoryUi.local.find((item) => item.part === part);
+		const row = el("div", "row");
+		row.append(el("span", "what", PART_INFO[part].name), el("span", "val", partWords(summary) || "还没有"), el("span", "size", summary?.bytes ? sizeWords(summary.bytes) : ""));
+		return row;
+	});
+	$("memoryNow").replaceChildren(...rows);
+}
+
+/** "312 条消息 · 11月24日 – 12月7日", the line under a part's name. */
+function partWords(summary) {
+	if (!summary || summary.count === 0) return "";
+	let count;
+	if (summary.part === "chat") count = `${summary.count} 条消息`;
+	else if (summary.part === "agents") count = `${summary.count} 个任务`;
+	else count = [summary.core ? "核心记忆" : "", summary.days ? `${summary.days} 天日记` : ""].filter(Boolean).join(" + ");
+	const span = spanWords(summary.from, summary.to);
+	return span ? `${count} · ${span}` : count;
+}
+
+function spanWords(from, to) {
+	if (!from || !to) return "";
+	const year = new Date().getFullYear();
+	const day = (at) => {
+		const d = new Date(at);
+		return `${d.getFullYear() === year ? "" : `${d.getFullYear()}年`}${d.getMonth() + 1}月${d.getDate()}日`;
+	};
+	return day(from) === day(to) ? day(from) : `${day(from)} – ${day(to)}`;
+}
+
+function sizeWords(bytes) {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+	return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Opens the dialog listing the parts: all of this Mac's for export, the zip's for import. */
+function openPartsDialog(mode) {
+	memoryUi.mode = mode;
+	const parts = mode === "export" ? memoryUi.local : memoryUi.staged.parts;
+	const usable = (part) => {
+		const summary = parts.find((item) => item.part === part);
+		return summary && summary.count > 0;
+	};
+	memoryUi.picked = new Set(PART_ORDER.filter(usable));
+	$("partsDialogTitle").textContent = mode === "export" ? "导出" : "导入";
+	$("partsDialogSub").textContent =
+		mode === "export"
+			? "选好后挑个地方存，会打包成一个 zip。"
+			: "同名的记忆文件和代理任务会被换成压缩包里的。被换掉的会先备份一份。";
+	$("partsFile").classList.toggle("hidden", mode !== "import");
+	if (mode === "import") {
+		$("partsFileName").textContent = memoryUi.staged.name;
+		$("partsFileDate").textContent = memoryUi.staged.exportedAt ? `${messageTime(memoryUi.staged.exportedAt)} 导出` : "";
+	}
+	$("partsGo").textContent = mode === "export" ? "导出" : "导入";
+	const rows = PART_ORDER.filter((part) => mode === "export" || parts.some((item) => item.part === part)).map((part) => partRow(part, parts.find((item) => item.part === part)));
+	$("partsList").replaceChildren(...rows);
+	setPartsFound("");
+	syncParts();
+	$("partsDialog").classList.remove("hidden");
+}
+
+function partRow(part, summary) {
+	const row = el("button", "part");
+	row.type = "button";
+	row.dataset.part = part;
+	const glyph = el("span", "glyph");
+	glyph.innerHTML = PART_INFO[part].icon;
+	const body = el("span", "body");
+	body.append(el("b", "", PART_INFO[part].name), el("span", "", partWords(summary) || "还没有"));
+	if (memoryUi.mode === "import" && part === "chat" && summary?.count) {
+		body.append(el("span", "warn", "会替换现在和如心的整段对话"));
+	}
+	const check = el("span", "check");
+	check.innerHTML = CHECK_SVG;
+	row.append(glyph, body, check);
+	if (!summary || summary.count === 0) row.disabled = true;
+	row.onclick = () => {
+		if (memoryUi.picked.has(part)) memoryUi.picked.delete(part);
+		else memoryUi.picked.add(part);
+		syncParts();
+	};
+	return row;
+}
+
+function syncParts() {
+	const rows = [...$("partsList").children];
+	for (const row of rows) row.setAttribute("aria-pressed", String(memoryUi.picked.has(row.dataset.part)));
+	const usable = rows.filter((row) => !row.disabled);
+	const all = usable.length > 0 && usable.every((row) => memoryUi.picked.has(row.dataset.part));
+	$("partsAll").textContent = all ? "全不选" : "全选";
+	$("partsAll").classList.toggle("hidden", usable.length < 2);
+	$("partsGo").disabled = memoryUi.picked.size === 0 || memoryUi.busy;
+}
+
+function setPartsFound(text, kind) {
+	$("partsFound").textContent = text;
+	$("partsFound").className = "found" + (kind ? ` ${kind}` : "");
+}
+
+function closePartsDialog(force = false) {
+	if (memoryUi.busy && force !== true) return;
+	$("partsDialog").classList.add("hidden");
+	// A zip picked but not imported is dropped on the server too.
+	if (memoryUi.mode === "import" && memoryUi.staged) api("/api/backup/discard", {}).catch(() => {});
+	memoryUi.staged = null;
+}
+
+async function runParts() {
+	if (memoryUi.busy || memoryUi.picked.size === 0) return;
+	const parts = PART_ORDER.filter((part) => memoryUi.picked.has(part));
+	memoryUi.busy = true;
+	syncParts();
+	try {
+		if (memoryUi.mode === "export") {
+			setPartsFound("选一下存在哪…");
+			const result = await api("/api/backup/export", { parts });
+			if (result.cancelled) return setPartsFound("");
+			closePartsDialog(true);
+			setHint("memoryHint", `存好了：${result.path.split("/").pop()}`, "");
+			return;
+		}
+		setPartsFound("导入中…");
+		const result = await api("/api/backup/import", { id: memoryUi.staged.id, parts });
+		memoryUi.staged = null;
+		closePartsDialog(true);
+		const done = PART_ORDER.filter((part) => result.imported[part] !== undefined).map((part) => PART_INFO[part].name);
+		const skipped = result.skippedTasks ? `，${result.skippedTasks} 个还在跑的任务没动` : "";
+		setHint("memoryHint", `导入好了：${done.join("、")}${skipped}`, "");
+		loadMemorySummary();
+		if (parts.includes("chat")) ui.historyGen++;
+	} catch (error) {
+		setPartsFound(error.message, "error");
+	} finally {
+		memoryUi.busy = false;
+		syncParts();
+	}
+}
+
+$("memoryExport").onclick = async () => {
+	if (memoryUi.busy) return;
+	try {
+		memoryUi.local = (await api("/api/backup/summary", {})).parts;
+		renderMemoryNow();
+		if (memoryUi.local.every((summary) => summary.count === 0)) return setHint("memoryHint", "还没有可以导出的东西");
+		openPartsDialog("export");
+	} catch (error) {
+		setHint("memoryHint", error.message, "error");
+	}
+};
+$("memoryImport").onclick = async () => {
+	if (memoryUi.busy) return;
+	memoryUi.busy = true;
+	setHint("memoryHint", "");
+	try {
+		const staged = await api("/api/backup/pick", {});
+		if (staged.cancelled) return;
+		if (!staged.parts.length) {
+			api("/api/backup/discard", {}).catch(() => {});
+			return setHint("memoryHint", "这个压缩包里没有能导入的东西", "error");
+		}
+		memoryUi.staged = staged;
+		memoryUi.busy = false;
+		openPartsDialog("import");
+	} catch (error) {
+		setHint("memoryHint", error.message, "error");
+	} finally {
+		memoryUi.busy = false;
+	}
+};
+$("partsAll").onclick = () => {
+	const usable = [...$("partsList").children].filter((row) => !row.disabled).map((row) => row.dataset.part);
+	const all = usable.every((part) => memoryUi.picked.has(part));
+	memoryUi.picked = new Set(all ? [] : usable);
+	syncParts();
+};
+$("partsCancel").onclick = () => closePartsDialog();
+$("partsGo").onclick = runParts;
+$("partsDialog").addEventListener("mousedown", (event) => {
+	if (event.target === $("partsDialog")) closePartsDialog();
 });
 
 // ---- Sessions: 如心 with you, and 如心 with each of her agents ----
@@ -3366,7 +3714,7 @@ const agentUi = { busy: false, view: null, editing: null, tools: new Set(), skil
 const TOOL_WORDS = { read: "读文件", grep: "搜内容", find: "找文件", ls: "看目录", write: "写文件", edit: "改文件", bash: "跑命令" };
 
 function showAgentStep() {
-	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepReminder"));
+	conceal($("stepMemory"), $("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepReminder"));
 	setTitle("我的代理");
 	setHint("agentHint", "");
 	reveal($("stepAgent"), $("backBtn"));
@@ -3596,6 +3944,7 @@ $("setupTabs").onclick = (event) => {
 	const page = event.target.closest("button")?.dataset.page;
 	if (page === "key") showKeyStep();
 	else if (page === "model") jumpToModel();
+	else if (page === "memory") showMemoryStep();
 	else if (page === "trust") showTrustStep();
 	else if (page === "mcp") showMcpStep();
 	else if (page === "skill") showSkillStep();
@@ -3661,6 +4010,7 @@ document.addEventListener("keydown", (event) => {
 	if (!$("mcpDialog").classList.contains("hidden")) closeMcpDialog();
 	if (!$("skillDialog").classList.contains("hidden")) closeSkillDialog();
 	if (!$("agentDialog").classList.contains("hidden")) closeAgentDialog();
+	if (!$("partsDialog").classList.contains("hidden")) closePartsDialog();
 	if (!$("ctxMenu").classList.contains("hidden")) closeCtx();
 	else closeSessionMenu();
 });
