@@ -7,11 +7,25 @@ import { CHANGES_ENTRY, type FileChange } from "./changes.ts";
 import { type ShownFocus, splitAttachments } from "./focus.ts";
 import type { BashRun } from "./bash.ts";
 
+/** The custom message a clone's handover goes into the main conversation as; its details are a Handover. */
+export const CLONE_MERGE = "serene-clone-merge";
+
+/** What a clone hands back when it is merged: three parts for the main conversation, one for the diary. */
+export interface Handover {
+	clone: string;
+	conclusions: string;
+	done: string;
+	open: string;
+	remember: string;
+}
+
 /** One line of chat history as the page shows it: a message, a 修改记录 card, an action note or a task result. */
 export type ChatLine =
 	/** `id` is the session entry of the message; the page names it to take the conversation back to before it. */
 	| { role: "user"; text: string; attachments?: ShownFocus[]; at?: number; id?: string }
-	| { role: "serene"; text: string; at?: number }
+	/** `id` is the session entry of the reply; the page names it to split a clone off right after it. */
+	| { role: "serene"; text: string; at?: number; id?: string }
+	| { role: "merge"; handover: Handover; at?: number }
 	| { role: "changes"; files: FileChange[] }
 	| { role: "action"; action: Action }
 	| { role: "task"; task: TaskNote }
@@ -36,6 +50,12 @@ export function linesOf(branch: SessionEntry[], cwd: string): ChatLine[] {
 			lines.push({ line: { role: "changes", files }, at: Date.parse(entry.timestamp) });
 			continue;
 		}
+		if (entry.type === "custom_message" && entry.customType === CLONE_MERGE) {
+			// Written by the server's merge with the handover in details.
+			const handover = entry.details as Handover | undefined;
+			if (handover) lines.push({ line: { role: "merge", handover }, at: Date.parse(entry.timestamp) });
+			continue;
+		}
 		if (entry.type === "custom_message" && entry.customType === TASK_RESULT) {
 			// Written by delegation.ts with the tasks it reports in details.
 			const tasks = (entry.details as { tasks?: TaskNote[] } | undefined)?.tasks ?? [];
@@ -54,7 +74,7 @@ export function linesOf(branch: SessionEntry[], cwd: string): ChatLine[] {
 			const text = joinText(message.content);
 			// Replies saved before sereneShownAt existed fall back to when they finished.
 			const at = (message as Shown).sereneShownAt ?? message.timestamp + (message.durationMs ?? 0);
-			if (text) lines.push({ line: { role: "serene", text }, at });
+			if (text) lines.push({ line: { role: "serene", text, id: entry.id }, at });
 			for (const part of message.content) {
 				if (part.type === "toolCall") calls.set(part.id, { name: part.name, args: part.arguments });
 			}
@@ -82,7 +102,7 @@ export function linesOf(branch: SessionEntry[], cwd: string): ChatLine[] {
 	// A message keeps its time, which the page shows when the pointer rests on its bubble.
 	return lines
 		.sort((a, b) => a.at - b.at)
-		.map(({ line, at }) => (line.role === "user" || line.role === "serene") && at > 0 ? { ...line, at } : line);
+		.map(({ line, at }) => (line.role === "user" || line.role === "serene" || line.role === "merge") && at > 0 ? { ...line, at } : line);
 }
 
 export function joinText(content: ReadonlyArray<{ type: string; text?: string }>): string {

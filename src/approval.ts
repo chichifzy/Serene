@@ -7,6 +7,7 @@ import { BASH_TOOLS } from "./bash.ts";
 import { MCP_STATUS_TOOL, OFFER_TOOL } from "./mcp.ts";
 import { DELEGATION_TOOLS, DELETE_AGENT_TOOL } from "./agents.ts";
 import { MEMORY_TOOLS } from "./memory-extension.ts";
+import { PEEK_TOOL } from "./shared.ts";
 import { missedReminderOf, REMINDER_TOOLS } from "./reminders.ts";
 import { SKILL_TOOLS } from "./skill-tools.ts";
 import { commandRisk, readRisk, writeRisk } from "./risk.ts";
@@ -21,6 +22,8 @@ export interface ApprovalRequest {
 	risk?: string;
 	/** Set when one of 如心's agents asks, so the page can say which task it is for. */
 	from?: { task: string; agent: string };
+	/** Set when a clone (分身) of 如心 asks: its id, so the page can say which conversation it is for. */
+	conv?: string;
 }
 
 export interface ApprovalEvents {
@@ -39,6 +42,8 @@ const FREE_TOOLS = new Set<string>([
 	// Only reads the server list, without commands, addresses or headers.
 	MCP_STATUS_TOOL,
 	ASK_TOOL,
+	// Only reads another conversation of hers with the user.
+	PEEK_TOOL,
 	...MEMORY_TOOLS,
 	...DELEGATION_TOOLS,
 	// Checking on or extending a command that already runs; extend asks for consent itself, in its own turn.
@@ -65,10 +70,10 @@ export class ApprovalGate {
 	private readonly trust: () => TrustLevel;
 	private nextId = 1;
 	/**
-	 * Missed reminders handed to 如心's main session in the current run, waiting for the user to say they are still
-	 * wanted. "declined" once the user said no: the rest of the run does nothing about them.
+	 * Missed reminders handed to one of 如心's conversations in its current run, waiting for the user to say they are
+	 * still wanted, by conversation. "declined" once the user said no: the rest of the run does nothing about them.
 	 */
-	private missed: { reminders: string[]; declined: boolean } | undefined;
+	private readonly missed = new Map<string, { reminders: string[]; declined: boolean }>();
 
 	/** `trust` is read on every call, so a change in settings applies to the very next action. */
 	constructor(events: ApprovalEvents, trust: () => TrustLevel) {
@@ -78,30 +83,34 @@ export class ApprovalGate {
 
 	/**
 	 * The extension to load into every session. `actor` names who asks in the title ("如心想…", "Search Agent 想…");
-	 * an agent's requests carry `from`.
+	 * an agent's requests carry `from`, a clone's its conversation id `conv` (the main conversation is "main").
 	 */
-	extension(actor = "如心", from?: { task: string; agent: string }): ExtensionFactory {
+	extension(actor = "如心", from?: { task: string; agent: string }, conv = "main"): ExtensionFactory {
+		const shownConv = from || conv === "main" ? undefined : conv;
 		return (pi) => {
 			// Only 如心's own session hears reminders; her agents act on her calls, which already passed here.
 			if (!from) {
 				pi.on("message_end", (event) => {
 					const missed = missedReminderOf(event.message);
 					if (missed === undefined) return undefined;
-					this.missed ??= { reminders: [], declined: false };
-					this.missed.reminders.push(missed);
+					const held = this.missed.get(conv) ?? { reminders: [], declined: false };
+					held.reminders.push(missed);
+					this.missed.set(conv, held);
 					return undefined;
 				});
 				// The question is about this run's reminders; the next run starts clean.
 				pi.on("agent_settled", () => {
-					this.missed = undefined;
+					this.missed.delete(conv);
 				});
 			}
 			pi.on("tool_call", async (event, ctx) => {
-				if (!from && this.missed && !TALK_TOOLS.has(event.toolName)) return this.confirmMissed(event, ctx.cwd, actor, ctx.signal);
+				if (!from && this.missed.has(conv) && !TALK_TOOLS.has(event.toolName)) {
+					return this.confirmMissed(conv, event, ctx.cwd, actor, ctx.signal);
+				}
 				if (FREE_TOOLS.has(event.toolName)) return undefined;
 				const risk = riskOf(event, ctx.cwd);
 				if (risk === undefined && !asksAt(event.toolName, this.trust())) return undefined;
-				const approved = await this.ask({ ...(await describe(event, ctx.cwd, actor)), risk, from }, ctx.signal);
+				const approved = await this.ask({ ...(await describe(event, ctx.cwd, actor)), risk, from, conv: shownConv }, ctx.signal);
 				if (approved) return undefined;
 				return { block: true, reason: "用户点了拒绝，这次操作没有执行。" };
 			});
@@ -114,12 +123,13 @@ export class ApprovalGate {
 	 * back to the usual rules. A no blocks this call and every later one in the run.
 	 */
 	private async confirmMissed(
+		conv: string,
 		event: ToolCallEvent,
 		cwd: string,
 		actor: string,
 		signal: AbortSignal | undefined,
 	): Promise<{ block: true; reason: string } | undefined> {
-		const missed = this.missed!;
+		const missed = this.missed.get(conv)!;
 		if (missed.declined) return { block: true, reason: "对方说了这个错过的提醒不用再做，这次操作没有执行。别再做跟它有关的事了。" };
 		const action = await describe(event, cwd, actor);
 		const risk = riskOf(event, cwd);
@@ -130,13 +140,14 @@ export class ApprovalGate {
 				title: `错过的提醒，还要做吗？${action.title}`,
 				detail: `${listed}\n\n${action.change ? action.detail : clip(action.detail)}`,
 				risk,
+				conv: conv === "main" ? undefined : conv,
 			},
 			signal,
 		);
 		// The page may have been answered after the run already settled and cleared it.
-		if (this.missed !== missed) return approved ? undefined : { block: true, reason: "用户点了拒绝，这次操作没有执行。" };
+		if (this.missed.get(conv) !== missed) return approved ? undefined : { block: true, reason: "用户点了拒绝，这次操作没有执行。" };
 		if (approved) {
-			this.missed = undefined;
+			this.missed.delete(conv);
 			return undefined;
 		}
 		missed.declined = true;
@@ -156,10 +167,23 @@ export class ApprovalGate {
 		return [...this.openRequests.values()];
 	}
 
-	/** Rejects what 如心's main session still has open, used when it is replaced; agents' requests stay. */
-	rejectAll(): void {
-		this.missed = undefined;
-		for (const [id, resolve] of [...this.pending]) if (!this.openRequests.get(id)?.from) resolve(false);
+	/**
+	 * Rejects what one conversation of 如心's still has open, used when it is replaced or closed; with no `conv`, every
+	 * conversation's. Agents' requests stay.
+	 */
+	rejectAll(conv?: string): void {
+		if (conv === undefined) this.missed.clear();
+		else this.missed.delete(conv);
+		for (const [id, resolve] of [...this.pending]) {
+			const request = this.openRequests.get(id);
+			if (request?.from) continue;
+			if (conv === undefined || (request?.conv ?? "main") === conv) resolve(false);
+		}
+	}
+
+	/** Whether a conversation of 如心's has a request open. */
+	waiting(conv: string): boolean {
+		return [...this.openRequests.values()].some((request) => !request.from && (request.conv ?? "main") === conv);
 	}
 
 	private ask(content: Omit<ApprovalRequest, "id">, signal: AbortSignal | undefined): Promise<boolean> {

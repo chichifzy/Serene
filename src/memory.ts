@@ -27,6 +27,18 @@ export function dayKey(at: Date = new Date()): string {
 	return `${shifted.getFullYear()}-${pad(shifted.getMonth() + 1)}-${pad(shifted.getDate())}`;
 }
 
+let memoryQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Runs `work` once every memory write before it is done. Writes read the whole file, change it and write it back, so
+ * two conversations of hers writing at once would lose one note without this.
+ */
+export function withMemoryLock<T>(work: () => Promise<T> | T): Promise<T> {
+	const run = memoryQueue.then(work, work);
+	memoryQueue = run.catch(() => {});
+	return run;
+}
+
 /** Character count as the limits mean it (code points, so emoji count once). */
 export function length(text: string): number {
 	return [...text].length;

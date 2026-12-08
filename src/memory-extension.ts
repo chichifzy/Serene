@@ -18,6 +18,7 @@ import {
 	NOTE_LIMIT,
 	readDiary,
 	recall,
+	withMemoryLock,
 	withNote,
 	writeCore,
 	writeDiary,
@@ -45,12 +46,7 @@ export function memoryExtension(runtime: ModelRuntime): ExtensionFactory {
 					const note = params.note.trim();
 					if (!note) return text("没有内容，没记。");
 					if (length(note) > NOTE_LIMIT) return text(`太长了（${length(note)} 字），压到 ${NOTE_LIMIT} 字以内再记。`);
-					const day = dayKey();
-					let diary = readDiary(day);
-					if (length(withNote(diary, day, note)) > DIARY_LIMIT) {
-						diary = await condense(diary, day, ctx.model, runtime, signal);
-					}
-					writeDiary(day, withNote(diary, day, note));
+					await addNote(note, ctx.model, runtime, signal);
 					return text("记下了。");
 				},
 			}),
@@ -65,7 +61,7 @@ export function memoryExtension(runtime: ModelRuntime): ExtensionFactory {
 				async execute(_id, params) {
 					const size = length(params.content.trim());
 					if (size > CORE_LIMIT) return text(`有 ${size} 字，超过 ${CORE_LIMIT} 字的上限。把不那么重要的删掉或合并后再写。`);
-					writeCore(params.content);
+					await withMemoryLock(() => writeCore(params.content));
 					return text("核心记忆更新了。");
 				},
 			}),
@@ -100,15 +96,7 @@ export function memoryExtension(runtime: ModelRuntime): ExtensionFactory {
 				const reply = await ask(runtime, ctx.model, summaryPrompt(preparation.previousSummary), conversation, signal);
 				const [summary = "", note = ""] = reply.split(DIARY_SEPARATOR).map((part) => part.trim());
 				if (!summary) return undefined;
-				if (note) {
-					const day = dayKey();
-					const clipped = [...note].slice(0, NOTE_LIMIT).join("");
-					let diary = readDiary(day);
-					if (length(withNote(diary, day, clipped)) > DIARY_LIMIT) {
-						diary = await condense(diary, day, ctx.model, runtime, signal);
-					}
-					writeDiary(day, withNote(diary, day, clipped));
-				}
+				if (note) await addNote([...note].slice(0, NOTE_LIMIT).join(""), ctx.model, runtime, signal);
 				return {
 					compaction: {
 						summary,
@@ -123,6 +111,19 @@ export function memoryExtension(runtime: ModelRuntime): ExtensionFactory {
 			}
 		});
 	};
+}
+
+/**
+ * Adds a note to today's diary, condensing it first when it would be too long. The read and the write happen inside
+ * the memory lock, so a note another conversation of hers adds meanwhile is not overwritten.
+ */
+export function addNote(note: string, model: Model<Api> | undefined, runtime: ModelRuntime, signal: AbortSignal | undefined): Promise<void> {
+	return withMemoryLock(async () => {
+		const day = dayKey();
+		let diary = readDiary(day);
+		if (length(withNote(diary, day, note)) > DIARY_LIMIT) diary = await condense(diary, day, model, runtime, signal);
+		writeDiary(day, withNote(diary, day, note));
+	});
 }
 
 /** A full diary rewritten to at most CONDENSED_LIMIT characters; without a model, its oldest lines go. */
@@ -147,17 +148,19 @@ async function condense(
 	return [header, ...lines].join("\n");
 }
 
-async function ask(
+/** One model call outside any session: a system prompt, one message, the reply's text. */
+export async function ask(
 	runtime: ModelRuntime,
 	model: Model<Api>,
 	systemPrompt: string,
 	input: string,
 	signal: AbortSignal | undefined,
+	maxTokens = SUMMARY_MAX_TOKENS,
 ): Promise<string> {
 	const reply = await runtime.completeSimple(
 		model,
 		{ systemPrompt, messages: [{ role: "user", content: input, timestamp: Date.now() }] },
-		{ signal, maxTokens: SUMMARY_MAX_TOKENS },
+		{ signal, maxTokens },
 	);
 	if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? reply.stopReason);
 	return reply.content

@@ -5,7 +5,9 @@ import { join } from "node:path";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
+	convertToLlm,
 	createAgentSession,
+	serializeConversation,
 	createMcpExtension,
 	createToolSearchExtension,
 	DefaultResourceLoader,
@@ -21,18 +23,21 @@ import { type Ask, askExtension, pendingAsk } from "./ask.ts";
 import { type BashEvents, type BashRun, bashExtension } from "./bash.ts";
 import { REPORT_NOTE, TASK_RESULT, type TaskNote } from "./agents.ts";
 import { changesExtension, type FileChange } from "./changes.ts";
+import { CLONES_DIR, MAIN } from "./clones.ts";
 import { type Connection, DATA_DIR, PROVIDER_ID, SESSIONS_DIR } from "./config.ts";
 import { contextTrimExtension, mcpTrimExtension } from "./context-trim.ts";
 import { compactionFor, windowFromError } from "./context-window.ts";
 import { type Delegation, delegationExtension } from "./delegation.ts";
 import { focusExtension, type FocusItem, migrateFocusMessages, type ShownFocus, splitAttachments, withAttachments } from "./focus.ts";
 import { MCP_LOG, loadedMcpConfig, mcpOfferExtension } from "./mcp.ts";
-import { memoryExtension } from "./memory-extension.ts";
+import { addNote, ask, memoryExtension } from "./memory-extension.ts";
+import { NOTE_LIMIT } from "./memory.ts";
+import { PEEK_TOOL, type SharedDeps, sharedExtension } from "./shared.ts";
 import { personaPrompt } from "./persona.ts";
 import { MISSED_REMINDER, remindersExtension } from "./reminders.ts";
 import { skillToolsExtension } from "./skill-tools.ts";
 import { PRESET_SKILLS_DIR } from "./skills.ts";
-import { type ChatLine, joinText, linesOf, type Shown } from "./transcript.ts";
+import { CLONE_MERGE, type ChatLine, type Handover, joinText, linesOf, type Shown } from "./transcript.ts";
 
 export type { ChatLine } from "./transcript.ts";
 
@@ -57,7 +62,11 @@ export type ChatEvent =
 	/** Her reasoning as it streams: the page shows one scrolling line, then "完成了思考" at the end. */
 	| { type: "thinking"; phase: "start" | "delta" | "end"; text?: string }
 	/** A message of the user's is in the session file now, under `id`: its bubble can take the conversation back. */
-	| { type: "user_entry"; id: string; text: string };
+	| { type: "user_entry"; id: string; text: string }
+	/** A reply of hers is in the session file now, under `id`: a clone can be split off right after it. */
+	| { type: "serene_entry"; id: string }
+	/** A clone of hers was merged back into this conversation: the page shows its handover as one folded card. */
+	| { type: "merge"; handover: Handover };
 
 /** What 如心 is doing right now, as one value: the status line shows exactly this. */
 type Activity =
@@ -88,14 +97,36 @@ function statusText(activity: Activity): string {
 
 const WORK_DIR = homedir();
 
-/** The companion that runs now; background bash results go to it, whoever that is by then. */
-let currentCompanion: () => Companion | undefined = () => undefined;
-/** Sets who background bash results reach. */
-export function bashDeliversTo(getter: () => Companion | undefined): void {
-	currentCompanion = getter;
+/**
+ * What the server decides for every conversation: where a background command's result goes once it ends (the
+ * conversation it started in may have been replaced or merged by then), and how changed skills reach every session.
+ */
+export interface Router {
+	bashDone(conv: string, text: string): void;
+	reloadTools(): void;
+	/** What a conversation knows of the others: their status cards, and their lines for peek_conversation. */
+	shared: SharedDeps;
+}
+let router: Router = {
+	bashDone: () => {},
+	reloadTools: () => {},
+	shared: { nameOf: () => "主对话", others: () => [], linesOf: () => undefined, wantsCard: () => false, cardChanged: () => {} },
+};
+export function routeThrough(next: Router): void {
+	router = next;
 }
 
-/** Opens the most recent conversation (or a new one) on the configured model. */
+/**
+ * Where a conversation's session file is: the main one is the most recent file in SESSIONS_DIR (or a new one), a
+ * clone's is the file its record names, or a new file in CLONES_DIR.
+ */
+export function sessionFor(conv: string, file?: string): SessionManager {
+	if (conv === MAIN) return SessionManager.continueRecent(WORK_DIR, SESSIONS_DIR);
+	if (file) return SessionManager.open(file, CLONES_DIR, WORK_DIR);
+	return SessionManager.create(WORK_DIR, CLONES_DIR);
+}
+
+/** Opens conversation `conv` on the configured model, in the session `sessionManager` holds. */
 export async function openCompanion(
 	connection: Connection,
 	gate: ApprovalGate,
@@ -103,14 +134,13 @@ export async function openCompanion(
 	/** Called once 如心 is idle after an overflow error named a smaller window than the configured one. */
 	learnedWindow: (window: number) => void,
 	delegation: Delegation,
+	conv: string,
+	sessionManager: SessionManager,
 ): Promise<Companion> {
 	const bashEvents: BashEvents = {
 		updated: (run) => emit({ type: "bash", run }),
-		// Routed through the server's current companion: a background command must reach whoever runs now,
-		// not the session it started in.
-		delivered: (text) => {
-			currentCompanion()?.bashDone(text);
-		},
+		// Through the server: this session may be gone by the time a background command ends.
+		delivered: (text) => router.bashDone(conv, text),
 	};
 	const modelRuntime = await ModelRuntime.create({
 		authPath: join(DATA_DIR, "auth.json"),
@@ -134,18 +164,26 @@ export async function openCompanion(
 		// Skills come from DATA_DIR, MCP servers from DATA_DIR/mcp.json (mcp.ts); the model sees them, the user never has to.
 		// The changes extension comes right after the gate, so calls the user rejected never reach it.
 		extensionFactories: [
-			gate.extension(),
+			gate.extension("如心", undefined, conv),
 			bashExtension(bashEvents),
 			remindersExtension(),
 			// Trims her context: old big tool results become placeholders, long MCP results are cut at the tail.
 			contextTrimExtension(),
 			mcpTrimExtension(),
-			// Reloads through the server's current companion, after her run is over, so a new skill shows up next turn.
-			skillToolsExtension(() => currentCompanion()?.reloadTools()),
+			// Reloads every conversation of hers, each after its run is over, so a new skill shows up next turn.
+			skillToolsExtension(() => router.reloadTools()),
 			changesExtension((files) => emit({ type: "changes", files })),
 			memoryExtension(modelRuntime),
+			// Read on every turn through the router, so a clone opened or merged since shows up at once.
+			sharedExtension(modelRuntime, conv, {
+				nameOf: (c) => router.shared.nameOf(c),
+				others: (c) => router.shared.others(c),
+				linesOf: (ref) => router.shared.linesOf(ref),
+				wantsCard: (c) => router.shared.wantsCard(c),
+				cardChanged: (c, card) => router.shared.cardChanged(c, card),
+			}, WORK_DIR),
 			focusExtension(),
-			delegationExtension(delegation),
+			delegationExtension(delegation, conv === MAIN ? undefined : conv),
 			createToolSearchExtension(),
 			mcpOfferExtension((what) => emit({ type: "mcp_offer", what })),
 			askExtension((ask) => emit({ type: "ask", ask })),
@@ -159,7 +197,6 @@ export async function openCompanion(
 	});
 	await resourceLoader.reload();
 
-	const sessionManager = SessionManager.continueRecent(WORK_DIR, SESSIONS_DIR);
 	// Before the session builds 如心's context from it, so folders picked the old way leave it at once.
 	migrateFocusMessages(sessionManager);
 	const { session } = await createAgentSession({
@@ -178,11 +215,13 @@ export async function openCompanion(
 		mode: "rpc",
 		onError: (error) => console.error(`[serene] extension ${error.extensionPath}: ${error.error}`),
 	});
-	return new Companion(session, emit, connection.contextWindow, learnedWindow, connection.vision === true);
+	return new Companion(conv, session, emit, connection.contextWindow, learnedWindow, connection.vision === true);
 }
 
 /** A running conversation and the translation of its events into chat events. */
 export class Companion {
+	/** "main", or the id of the clone this is. */
+	readonly conv: string;
 	private readonly session: AgentSession;
 	private readonly emit: (event: ChatEvent) => void;
 	private readonly unsubscribe: () => void;
@@ -204,12 +243,14 @@ export class Companion {
 	private reloaded: Promise<void> = Promise.resolve();
 
 	constructor(
+		conv: string,
 		session: AgentSession,
 		emit: (event: ChatEvent) => void,
 		contextWindow: number,
 		learnedWindow: (window: number) => void,
 		vision: boolean,
 	) {
+		this.conv = conv;
 		this.session = session;
 		this.vision = vision;
 		this.emit = emit;
@@ -243,6 +284,11 @@ export class Companion {
 		const content = entry.message.content;
 		const raw = typeof content === "string" ? content : joinText(content);
 		return { file, ...splitAttachments(raw.replace(REPORT_NOTE, "")) };
+	}
+
+	/** The session file, once anything is in it. */
+	get file(): string | undefined {
+		return this.session.sessionManager.getSessionFile();
 	}
 
 	/** The status line for what she is doing right now. */
@@ -342,6 +388,48 @@ export class Companion {
 		this.deliver(text, [], missed ? { [MISSED_REMINDER]: missed } : {});
 	}
 
+	/**
+	 * The handover of this clone, written by her from the whole conversation as she has it in context: what was
+	 * settled, what was done, what is still open, and what is worth remembering for good. Nothing goes into the
+	 * conversation itself.
+	 */
+	async handOver(name: string, contextWindow: number): Promise<Handover> {
+		const model = this.session.model;
+		if (!model) throw new Error("没有可用的模型");
+		const messages = this.session.sessionManager.buildSessionContext().messages;
+		let conversation = serializeConversation(convertToLlm(messages));
+		// Within her window, with room for the reply: a Chinese character can take about a token.
+		const limit = Math.max(4000, Math.floor(contextWindow * 0.6));
+		if (conversation.length > limit) conversation = `…（更早的部分省略）\n${conversation.slice(-limit)}`;
+		const reply = await ask(this.session.modelRuntime, model, `${personaPrompt()}\n\n${HANDOVER_PROMPT}`, conversation, undefined, 2000);
+		return { clone: name, ...parseHandover(reply) };
+	}
+
+	/**
+	 * A clone's handover goes into this conversation quietly: it is in her context from now on, and the page shows a
+	 * card, but no turn starts. While she works it waits for the end of her current step (Pi holds it back).
+	 */
+	async takeHandover(handover: Handover): Promise<void> {
+		await this.reloaded;
+		const parts = [`（系统消息，对方看不到这段原文）你的分身「${handover.clone}」聊完合并回来了，下面是它交接给你的。安静记下就好，不用回应，也别主动提起；对方问起那边的事再说。`];
+		if (handover.conclusions) parts.push(`结论：\n${handover.conclusions}`);
+		if (handover.done) parts.push(`做过的事：\n${handover.done}`);
+		if (handover.open) parts.push(`没做完的：\n${handover.open}`);
+		await this.session.sendCustomMessage(
+			{ customType: CLONE_MERGE, content: parts.join("\n\n"), display: true, details: handover },
+			{ triggerTurn: false },
+		);
+		this.emit({ type: "merge", handover });
+	}
+
+	/** Writes the part of a handover worth keeping into today's diary. */
+	async rememberHandover(handover: Handover): Promise<void> {
+		const note = handover.remember.trim();
+		if (!note) return;
+		const clipped = [...`分身「${handover.clone}」里：${note}`].slice(0, NOTE_LIMIT).join("");
+		await addNote(clipped, this.session.model, this.session.modelRuntime, undefined);
+	}
+
 	/** Stops work and detaches from the session. */
 	dispose(): void {
 		this.unsubscribe();
@@ -379,6 +467,7 @@ export class Companion {
 				(event.message as Shown).sereneShownAt = this.firstTextAt ?? Date.now();
 				this.firstTextAt = undefined;
 				this.emit({ type: "reply", text });
+				if (text) this.replyStored(event.message);
 				// With tool calls the status already names the tool that runs next; a plain reply leaves her thinking.
 				if (!event.message.content.some((part) => part.type === "toolCall")) this.set({ kind: "thinking" });
 				if (event.message.stopReason === "error") {
@@ -445,6 +534,19 @@ export class Companion {
 		});
 	}
 
+	/** Same as userStored, for a reply of hers. */
+	private replyStored(message: object): void {
+		queueMicrotask(() => {
+			const branch = this.session.sessionManager.getBranch();
+			for (let i = branch.length - 1; i >= 0; i--) {
+				const entry = branch[i];
+				if (entry.type !== "message" || entry.message !== message) continue;
+				this.emit({ type: "serene_entry", id: entry.id });
+				return;
+			}
+		});
+	}
+
 	/** Text deltas mean she is typing; streaming tool arguments (a whole file for write) mean she is already at that tool. */
 	private streamed(update: AssistantMessageEvent): void {
 		switch (update.type) {
@@ -482,6 +584,34 @@ export class Companion {
 	}
 }
 
+const HANDOVER_PROMPT = `## 现在要做的事
+你在跟对方的一个分身对话里（下面是这个对话的记录，[User] 是对方，[Assistant] 是你）。对方要把这个分身合并回主对话了，主对话里的你没看过这边。写一份交接，由你自己决定哪些值得交过去：
+- 只交对主对话有用的东西，闲聊、寒暄、过程细节不要。
+- 每一栏几句话或几条「- 」，没有就写「无」。
+- 不编没出现过的事。
+
+严格按这个格式输出四栏：
+【结论】这边定下来的事、得出的结论
+【做过的事】这边帮对方实际做了什么（改了哪些文件、跑了什么、派了什么任务），写结果
+【没做完的】还没做完、还在等的事
+【长期记住】值得写进日记长期记住的一句话（关于对方的事实、偏好、约定）；没有就写「无」`;
+
+/** The four parts of a handover from her reply; a reply without the marks counts as conclusions. */
+export function parseHandover(reply: string): Omit<Handover, "clone"> {
+	const part = (name: string) => {
+		const match = new RegExp(`【${name}】([\\s\\S]*?)(?=【(?:结论|做过的事|没做完的|长期记住)】|$)`).exec(reply);
+		const text = match?.[1]?.trim() ?? "";
+		return /^[（(]?无[）)。.]?$/.test(text) ? "" : text;
+	};
+	const marked = /【(?:结论|做过的事|没做完的|长期记住)】/.test(reply);
+	return {
+		conclusions: marked ? part("结论") : reply.trim(),
+		done: marked ? part("做过的事") : "",
+		open: marked ? part("没做完的") : "",
+		remember: marked ? part("长期记住") : "",
+	};
+}
+
 function sameActivity(a: Activity, b: Activity): boolean {
 	if (a.kind === "tool" && b.kind === "tool") return a.label === b.label;
 	return a.kind === b.kind;
@@ -506,6 +636,8 @@ function toolLabel(toolName: string): string {
 			return "在想";
 		case "ask_user":
 			return "在等你回答";
+		case PEEK_TOOL:
+			return "在看另一个对话";
 		default: {
 			const server = /^mcp__(.+?)__/.exec(toolName)?.[1];
 			return server ? `在操作 ${server}` : "在忙";

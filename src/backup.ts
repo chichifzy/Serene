@@ -4,6 +4,7 @@
 //
 // The zip holds manifest.json and one folder per part:
 //   chat/sessions/*.jsonl          如心's main session files (SESSIONS_DIR)
+//   chat/sessions/clones/*         her clones: their session files, clones.json, status cards and drafts (CLONES_DIR)
 //   memory/*.md                    core.md and the diaries (MEMORY_DIR)
 //   agents/tasks.json              the task list, sessionFile as "sessions/<file>"
 //   agents/sessions/*.jsonl        the tasks' session files
@@ -28,6 +29,7 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import type { TaskRecord } from "./delegation.ts";
 import { TASK_SESSIONS_DIR, TASKS_FILE } from "./delegation.ts";
+import { CLONES_DIR } from "./clones.ts";
 import { DATA_DIR, SESSIONS_DIR } from "./config.ts";
 import { MEMORY_DIR } from "./memory.ts";
 import { checkZip } from "./skills.ts";
@@ -43,6 +45,8 @@ const FORMAT = 1;
 /** A backup holds long chats; far more than a skill zip, still a cap against a zip bomb. */
 const LIMITS = { entries: 20_000, unpackedBytes: 2 * 1024 * 1024 * 1024 };
 const SESSION_NAME = /^[\w.-]+\.jsonl$/;
+/** What the clones folder may hold; anything else in a zip is left out. */
+const CLONE_NAME = /^([\w.-]+\.jsonl|clones\.json|cards\.json|[0-9a-f]{12}\.draft\.json)$/;
 const MEMORY_NAME = /^(core|\d{4}-\d{2}-\d{2}-serene)\.md$/;
 
 /** What one part holds, for the option rows of the export and import dialogs. */
@@ -149,7 +153,10 @@ export async function exportTo(target: string, parts: Part[]): Promise<PartSumma
 	if (parts.length === 0) throw new Error("至少选一项");
 	const scratch = mkdtempSync(join(tmpdir(), "serene-export-"));
 	try {
-		if (parts.includes("chat")) copyMatching(SESSIONS_DIR, join(scratch, "chat", "sessions"), SESSION_NAME);
+		if (parts.includes("chat")) {
+			copyMatching(SESSIONS_DIR, join(scratch, "chat", "sessions"), SESSION_NAME);
+			if (existsSync(CLONES_DIR)) copyMatching(CLONES_DIR, join(scratch, "chat", "sessions", "clones"), CLONE_NAME);
+		}
 		if (parts.includes("memory")) copyMatching(MEMORY_DIR, join(scratch, "memory"), MEMORY_NAME);
 		if (parts.includes("agents")) {
 			const out = join(scratch, "agents");
@@ -260,6 +267,10 @@ export function importStaged(id: string, parts: Part[], hooks: ImportHooks): Imp
 		rmSync(SESSIONS_DIR, { recursive: true, force: true });
 		mkdirSync(SESSIONS_DIR, { recursive: true });
 		for (const file of files) moveKeepingTime(file, join(SESSIONS_DIR, basename(file)));
+		// The clones go with the conversation they split off from; an older zip without them leaves none.
+		const clones = filesIn(join(dir, "chat", "sessions", "clones"), CLONE_NAME);
+		if (clones.length) mkdirSync(CLONES_DIR, { recursive: true });
+		for (const file of clones) moveKeepingTime(file, join(CLONES_DIR, basename(file)));
 		result.imported.chat = files.length;
 	}
 
