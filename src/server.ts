@@ -38,6 +38,8 @@ import {
 import { bashDeliversTo } from "./companion.ts";
 import { discardStaged, exportTo, importStaged, isPart, localSummary, type Part, stage } from "./backup.ts";
 import { killRunning } from "./bash.ts";
+import { loadDraft, saveDraft } from "./draft.ts";
+import { cutFrom } from "./rewind.ts";
 import {
 	addReminder,
 	deleteReminder,
@@ -404,6 +406,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 		case "/api/stop":
 			await companion?.stop();
 			return send(res, 200, { ok: true });
+		case "/api/rewind":
+			return rewind(res, stringField(body, "id"));
+		case "/api/draft":
+			saveDraft(stringField(body, "text"), body.attachments);
+			return send(res, 200, { ok: true });
 		default:
 			return send(res, 404, { error: "not found" });
 	}
@@ -460,7 +467,34 @@ function state() {
 		ask: companion?.pendingAsk() ?? null,
 		trust,
 		tasks: delegation.list(),
+		draft: loadDraft(),
 	};
+}
+
+/**
+ * Takes the conversation back to before user message `id`: it and everything after it leave the session file (a copy
+ * of the file goes to backups first), and her session is opened again on what is left, so her context is that too.
+ * Answers with the message's words and attachments, for the input. Only while she is idle and nothing waits on the user.
+ */
+async function rewind(res: ServerResponse, id: string): Promise<void> {
+	if (!companion || !connection) return send(res, 409, { error: startError ?? "还没连上模型" });
+	if (!companion.idle || gate.open().length > 0) return send(res, 409, { error: "如心正在忙，等她停下来再撤销" });
+	const target = companion.rewindTarget(id);
+	if (!target) return send(res, 404, { error: "找不到这条消息，可能已经撤销过了" });
+	// Closed first, so nothing of hers writes into the file while it is cut.
+	gate.rejectAll();
+	companion.dispose();
+	companion = undefined;
+	stopReminders();
+	let problem: string | undefined;
+	try {
+		cutFrom(target.file, id);
+	} catch (error) {
+		problem = error instanceof Error ? error.message : String(error);
+	}
+	await start(connection);
+	if (problem) return send(res, 500, { error: `撤销没成功：${problem}` });
+	send(res, 200, { text: target.text, attachments: target.attachments });
 }
 
 /** Step one of setup: is the address reachable, is the key accepted, which models are there. */
