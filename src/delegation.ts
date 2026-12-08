@@ -49,8 +49,8 @@ import { PRESET_SKILLS_DIR } from "./skills.ts";
 import { type ChatLine, joinText, linesOf } from "./transcript.ts";
 
 const AGENTS_DIR = join(DATA_DIR, "agents");
-const TASK_SESSIONS_DIR = join(AGENTS_DIR, "sessions");
-const TASKS_FILE = join(AGENTS_DIR, "tasks.json");
+export const TASK_SESSIONS_DIR = join(AGENTS_DIR, "sessions");
+export const TASKS_FILE = join(AGENTS_DIR, "tasks.json");
 const WORK_DIR = homedir();
 
 /** Tasks running at once; more wait in line. Agents that write run one at a time, so their edits never cross. */
@@ -183,6 +183,34 @@ export class Delegation {
 	/** Tasks of one agent that are queued or running; an agent with any of them is not deleted. */
 	openTasksOf(agentId: string): TaskView[] {
 		return this.file.tasks.filter((record) => record.agentId === agentId && (record.status === "queued" || record.status === "running")).map(viewOf);
+	}
+
+	/** Whether a task of this id is here, and whether it is queued, running or has a follow-up on its way. */
+	taskState(id: string): "none" | "open" | "closed" {
+		const record = this.file.tasks.find((item) => item.id === id);
+		if (!record) return "none";
+		const open = this.live.has(id) || this.followUps.has(id) || record.status === "queued" || record.status === "running";
+		return open ? "open" : "closed";
+	}
+
+	/**
+	 * Tasks from an imported backup, already checked by backup.ts: one with the id of a task here replaces it, the
+	 * rest are added. A number already taken here gets the next free one, so #n stays unique.
+	 */
+	importTasks(records: TaskRecord[]): void {
+		for (const record of records) {
+			const at = this.file.tasks.findIndex((item) => item.id === record.id);
+			if (at >= 0) {
+				this.file.tasks[at] = { ...record, number: this.file.tasks[at].number };
+				continue;
+			}
+			const taken = this.file.tasks.some((item) => item.number === record.number);
+			const number = taken ? this.file.next : record.number;
+			this.file.tasks.push({ ...record, number });
+			this.file.next = Math.max(this.file.next, number + 1);
+		}
+		this.save();
+		this.changed();
 	}
 
 	list(): TaskView[] {

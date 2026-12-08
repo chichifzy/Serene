@@ -258,7 +258,14 @@ function rootName(filePath: string, zipPath: string): string {
 }
 
 /** Refuses archives with links, absolute or escaping paths, too many entries or too much content. */
-async function checkZip(zipPath: string): Promise<void> {
+/** Size caps for checkZip; a skill zip is small, a backup of 如心's records can be much larger. */
+export interface ZipLimits {
+	entries: number;
+	unpackedBytes: number;
+}
+
+/** Refuses a zip that would write outside the folder it is unpacked into, holds links, or unpacks too big. */
+export async function checkZip(zipPath: string, limits: ZipLimits = { entries: MAX_ZIP_ENTRIES, unpackedBytes: MAX_UNPACKED_BYTES }): Promise<void> {
 	let listing: string;
 	try {
 		// Long listing: the first column holds the permissions, an "l" there is a symbolic link.
@@ -267,14 +274,14 @@ async function checkZip(zipPath: string): Promise<void> {
 		throw new Error("这个文件打不开，可能不是 zip 或者已经损坏");
 	}
 	const names = (await run("unzip", ["-Z1", zipPath], { maxBuffer: 32 * 1024 * 1024 })).stdout.split("\n").filter(Boolean);
-	if (names.length > MAX_ZIP_ENTRIES) throw new Error("压缩包里的文件太多了");
+	if (names.length > limits.entries) throw new Error("压缩包里的文件太多了");
 	for (const name of names) {
 		const parts = name.split(/[\\/]/);
 		if (name.startsWith("/") || /^[a-zA-Z]:/.test(name) || parts.includes("..")) throw new Error("压缩包里有指向外面的路径，不安全，没有解压");
 	}
 	if (listing.split("\n").some((line) => line.startsWith("l"))) throw new Error("压缩包里有快捷方式（符号链接），不安全，没有解压");
 	const total = /(\d+) bytes uncompressed/.exec(listing);
-	if (total && Number(total[1]) > MAX_UNPACKED_BYTES) throw new Error("解压后超过 200MB 了");
+	if (total && Number(total[1]) > limits.unpackedBytes) throw new Error(`解压后超过 ${Math.round(limits.unpackedBytes / 1024 / 1024)}MB 了`);
 }
 
 /** The name a skill reading shows in the chat: frontmatter name of the SKILL.md at `path`, else its folder. */

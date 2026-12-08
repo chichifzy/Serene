@@ -205,6 +205,26 @@ export function chooseWithDialog(kind: FocusKind): Promise<string[]> {
 	return choosePaths(`choose ${what} with prompt "${prompt}" with multiple selections allowed`);
 }
 
+/** The macOS save dialog through osascript: where to write a file, or undefined when the user cancels. */
+export function chooseSaveTarget(prompt: string, defaultName: string): Promise<string | undefined> {
+	// Fixed text from this app; the name only carries digits and the dash, quotes never get in.
+	const safe = (text: string) => text.replace(/["\\]/g, "");
+	const script = ["activate", `set picked to choose file name with prompt "${safe(prompt)}" default name "${safe(defaultName)}"`, "return POSIX path of picked"];
+	return new Promise((done, fail) => {
+		const child = spawn("osascript", script.flatMap((line) => ["-e", line]));
+		let out = "";
+		let err = "";
+		child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+		child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString("utf8")));
+		child.on("error", fail);
+		child.on("close", (code) => {
+			if (code === 0) return done(out.trim() || undefined);
+			if (err.includes("-128")) return done(undefined);
+			fail(new Error(err.trim() || "打开保存窗口失败"));
+		});
+	});
+}
+
 /**
  * Runs an AppleScript `choose …` statement (fixed text from this app, never from the page) and returns the POSIX
  * paths picked; an empty list when the user cancels.
@@ -212,7 +232,8 @@ export function chooseWithDialog(kind: FocusKind): Promise<string[]> {
 export function choosePaths(statement: string): Promise<string[]> {
 	const script = [
 		"activate",
-		`set picked to ${statement}`,
+		// A single-choice dialog returns one alias, not a list; `{} &` makes it a list either way, so the loop below works.
+		`set picked to {} & (${statement})`,
 		'set out to ""',
 		"repeat with p in picked",
 		"set out to out & POSIX path of p & linefeed",

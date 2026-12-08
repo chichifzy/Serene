@@ -21,7 +21,7 @@ import {
 } from "./config.ts";
 import { plausible, resolveWindow } from "./context-window.ts";
 import { checkEndpoint, type Problem, probeModel, probeVision } from "./discovery.ts";
-import { addFolders, chooseWithDialog, choosePaths, focusedFolders, focusItems, removeFolder, savePastedImage, shown } from "./focus.ts";
+import { addFolders, chooseSaveTarget, chooseWithDialog, choosePaths, focusedFolders, focusItems, removeFolder, savePastedImage, shown } from "./focus.ts";
 import { createSkill, installZip, listSkills, readSkill, removeSkill, updateSkill } from "./skills.ts";
 import { bindable, checkBinding, listAgents, OPTIONAL_TOOLS, removeAgent, saveAgent } from "./agents.ts";
 import { Delegation, type DelegationEvent } from "./delegation.ts";
@@ -36,6 +36,7 @@ import {
 	setToolEnabled,
 } from "./mcp.ts";
 import { bashDeliversTo } from "./companion.ts";
+import { discardStaged, exportTo, importStaged, isPart, localSummary, type Part, stage } from "./backup.ts";
 import { killRunning } from "./bash.ts";
 import {
 	addReminder,
@@ -97,6 +98,8 @@ if (connection && connection.vision === undefined) {
 // models.json is derived from the connection; writing it on every start carries new fields (reasoning) into old setups.
 if (connection) saveConnection(connection);
 if (connection) await start(connection);
+// An import picked but never finished, before a quit, leaves its unpacked zip behind.
+discardStaged();
 
 const server = createServer((req, res) => {
 	handle(req, res).catch((error: unknown) => {
@@ -302,6 +305,31 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 			if (result.installed.length) companion?.reloadTools();
 			return send(res, 200, { ...result, skills: listSkills() });
 		}
+		case "/api/backup/summary":
+			return send(res, 200, { parts: localSummary() });
+		case "/api/backup/export": {
+			const parts = partsOf(body);
+			if (parts.length === 0) return send(res, 400, { error: "至少选一项" });
+			const target = await chooseSaveTarget("把如心的记录存到哪里", `如心备份-${dayStamp()}.zip`);
+			if (!target) return send(res, 200, { cancelled: true });
+			const path = target.toLowerCase().endsWith(".zip") ? target : `${target}.zip`;
+			const exported = await exportTo(path, parts);
+			return send(res, 200, { path, parts: exported });
+		}
+		case "/api/backup/pick": {
+			const [picked] = await choosePaths('choose file with prompt "选一个如心导出的 zip 包" of type {"zip", "public.zip-archive"}');
+			if (!picked) return send(res, 200, { cancelled: true });
+			try {
+				return send(res, 200, await stage(picked));
+			} catch (error) {
+				return send(res, 422, { error: error instanceof Error ? error.message : String(error) });
+			}
+		}
+		case "/api/backup/discard":
+			discardStaged();
+			return send(res, 200, {});
+		case "/api/backup/import":
+			return importBackup(res, stringField(body, "id"), partsOf(body));
 		case "/api/tasks":
 			return send(res, 200, { tasks: delegation.list() });
 		case "/api/reminders":
@@ -490,6 +518,47 @@ async function reset(res: ServerResponse): Promise<void> {
 	send(res, 200, { ok: true });
 	// Without the macOS app there is no one else to quit, so the server goes itself.
 	if (!IN_SHELL) setTimeout(shutdown, 200);
+}
+
+/** The parts a backup request names, the unknown ones left out. */
+function partsOf(body: Record<string, unknown>): Part[] {
+	return Array.isArray(body.parts) ? [...new Set(body.parts.filter(isPart))] : [];
+}
+
+function dayStamp(): string {
+	const now = new Date();
+	const pad = (n: number) => String(n).padStart(2, "0");
+	return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+}
+
+/**
+ * 设置 > 记忆 > 导入. Imported chat replaces the conversation, so 如心's session is closed while its files change and
+ * opened again on the imported ones; memory is read afresh on every turn and needs nothing.
+ */
+async function importBackup(res: ServerResponse, id: string, parts: Part[]): Promise<void> {
+	if (parts.length === 0) return send(res, 400, { error: "至少选一项" });
+	const chat = parts.includes("chat");
+	if (chat && companion?.busy) return send(res, 409, { error: "如心正在忙，等她说完再导入聊天记录" });
+	if (chat) {
+		gate.rejectAll();
+		companion?.dispose();
+		companion = undefined;
+		stopReminders();
+	}
+	let result: ReturnType<typeof importStaged> | undefined;
+	let problem: string | undefined;
+	try {
+		result = importStaged(id, parts, {
+			openTask: (task) => delegation.taskState(task) === "open",
+			importTasks: (records) => delegation.importTasks(records),
+		});
+	} catch (error) {
+		problem = error instanceof Error ? error.message : String(error);
+	}
+	// Back before answering, so the chat the page opens next is the imported one.
+	if (chat && connection) await start(connection);
+	if (problem) return send(res, 422, { error: problem });
+	send(res, 200, result);
 }
 
 /** The address and key from a setup request; an empty key means "keep the saved one". */
