@@ -7,7 +7,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { ApprovalGate, type ApprovalRequest } from "./approval.ts";
 import { resolveToolPath } from "./changes.ts";
-import { type ChatEvent, type ChatLine, type Companion, openCompanion } from "./companion.ts";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ChatEvent, type ChatLine, type Companion, openCompanion, routeThrough, sessionFor } from "./companion.ts";
+import { addClone, CLONES_DIR, cloneById, type CloneRecord, isCloneId, listClones, MAIN, newCloneId, removeClone, updateClone, viewOf } from "./clones.ts";
+import { pendingAsk } from "./ask.ts";
+import { linesOf } from "./transcript.ts";
+import { type Card, cardOf, dropCard } from "./shared.ts";
 import {
 	clearConnection,
 	type Connection,
@@ -35,7 +40,6 @@ import {
 	setServerEnabled,
 	setToolEnabled,
 } from "./mcp.ts";
-import { bashDeliversTo } from "./companion.ts";
 import { discardStaged, exportTo, importStaged, isPart, localSummary, type Part, stage } from "./backup.ts";
 import { killRunning } from "./bash.ts";
 import { loadDraft, saveDraft } from "./draft.ts";
@@ -65,7 +69,13 @@ const IN_SHELL = process.env.SERENE_SHELL === "1";
 // Every API call carries this token, so other pages in the browser cannot drive 如心 or approve its actions.
 const TOKEN = randomBytes(24).toString("hex");
 
-type ServerEvent = ChatEvent | DelegationEvent | ({ type: "approval" } & ApprovalRequest) | { type: "approval_done"; id: string };
+/** Chat events carry the conversation they belong to: "main", or a clone's id. */
+type ServerEvent =
+	| (ChatEvent & { conv: string })
+	| DelegationEvent
+	| ({ type: "approval" } & ApprovalRequest)
+	| { type: "approval_done"; id: string }
+	| { type: "clones"; clones: ReturnType<typeof clonesView> };
 
 const clients = new Set<ServerResponse>();
 let trust = loadTrust();
@@ -77,20 +87,81 @@ const gate = new ApprovalGate(
 	() => trust,
 );
 let connection = loadConnection();
-let companion: Companion | undefined;
+/**
+ * 如心's conversations that are open now: the main one under "main", and the clones (分身) that have been talked to
+ * since the server started. A clone that is only being read is not opened; its file is read instead.
+ */
+const convs = new Map<string, Companion>();
+/** Clones being opened, so two messages at once do not open one twice. */
+const opening = new Map<string, Promise<Companion>>();
+const main = () => convs.get(MAIN);
 // Results arriving while 如心's session is being replaced wait; mainReady() hands them over once she is back.
 const delegation = new Delegation({
 	gate,
 	emit: broadcast,
-	deliver: (text, tasks) => {
-		if (!companion) return false;
-		companion.deliver(text, tasks);
+	deliver: (text, tasks, conv) => {
+		// Back to the clone that sent it while that one is still open (opened again if needed), else to the main one.
+		const record = conv ? cloneById(conv) : undefined;
+		const open = record?.status === "open" && existsSync(record.file);
+		const here = open ? convs.get(record.id) : undefined;
+		if (here) {
+			here.deliver(text, tasks);
+			return true;
+		}
+		const target = main();
+		if (!target) return false;
+		if (!open) {
+			target.deliver(text, tasks);
+			return true;
+		}
+		companionOf(record.id).then(
+			(clone) => clone.deliver(text, tasks),
+			() => main()?.deliver(text, tasks),
+		);
 		return true;
 	},
 });
 let startError: string | undefined;
-// Background bash results reach whoever runs now, not the session the command started in.
-bashDeliversTo(() => companion);
+routeThrough({
+	// A background command's result goes back to the conversation it started in while that one is open, else to the
+	// main conversation, which is always there.
+	bashDone: (conv, text) => (convs.get(conv) ?? main())?.bashDone(text),
+	reloadTools: () => {
+		for (const companion of convs.values()) companion.reloadTools();
+	},
+	shared: {
+		nameOf: (conv) => (conv === MAIN ? "主对话" : (cloneById(conv)?.name ?? "分身")),
+		// The main conversation and every open clone but the asking one; the main one is always there.
+		others: (conv) => {
+			const list = [];
+			if (conv !== MAIN) list.push({ conv: MAIN, name: "主对话", busy: main()?.busy ?? false, card: cardOf(MAIN) });
+			for (const record of listClones()) {
+				if (record.status !== "open" || record.id === conv) continue;
+				list.push({ conv: record.id, name: record.name, busy: convs.get(record.id)?.busy ?? false, card: cardOf(record.id) });
+			}
+			return list;
+		},
+		// By name ("主对话", a clone's name, or 分身 N), by its number alone, or by id.
+		linesOf: (ref) => {
+			const key = ref.replace(/[「」"']/g, "").trim();
+			if (key === "主对话" || key === MAIN || key === "如心 & 我") return { name: "主对话", lines: historyOf(MAIN) };
+			const record = listClones().find(
+				(item) => item.id === key || item.name === key || `分身 ${item.number}` === key.replace(/^分身\s*/, "分身 ") || String(item.number) === key,
+			);
+			return record ? { name: record.name, lines: historyOf(record.id) } : undefined;
+		},
+		// The main conversation only needs a card while some clone could read it.
+		wantsCard: (conv) => conv !== MAIN || listClones().some((record) => record.status === "open"),
+		cardChanged: (conv, card) => cardChanged(conv, card),
+	},
+});
+
+/** A clone still named 分身 N takes the topic of its first card as its name. */
+function cardChanged(conv: string, card: Card): void {
+	const record = conv === MAIN ? undefined : cloneById(conv);
+	if (record && record.status === "open" && record.name === `分身 ${record.number}`) updateClone(conv, { name: card.topic });
+	broadcastClones();
+}
 
 // Connections saved before vision was probed learn it once, before 如心 starts with them.
 if (connection && connection.vision === undefined) {
@@ -143,7 +214,7 @@ function shutdown(): void {
 	killRunning();
 	stopReminders();
 	delegation.dispose();
-	companion?.dispose();
+	closeAll();
 	process.exit(0);
 }
 
@@ -173,13 +244,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 	if (typeof token !== "string" || !sameToken(token)) return send(res, 401, { error: "unauthorized" });
 
 	if (req.method === "GET" && url.pathname === "/api/events") return openEvents(res);
-	if (req.method === "GET" && url.pathname === "/api/state") return send(res, 200, state());
+	if (req.method === "GET" && url.pathname === "/api/state") {
+		const conv = convOf(url.searchParams.get("conv"));
+		if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+		return send(res, 200, state(conv));
+	}
 	if (req.method === "GET" && url.pathname === "/api/history") {
 		// Trust boundary: the page names where its oldest loaded line sits in the full history.
 		const before = Number(url.searchParams.get("before"));
 		if (!Number.isInteger(before) || before < 0) return send(res, 400, { error: "before 要是非负整数" });
 		const task = url.searchParams.get("task");
-		return send(res, 200, task ? taskPage(task, before) : historyPage(before));
+		if (task) return send(res, 200, taskPage(task, before));
+		const conv = convOf(url.searchParams.get("conv"));
+		if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+		return send(res, 200, historyPage(conv, before));
 	}
 	if (req.method === "GET" && url.pathname === "/api/task") {
 		const id = url.searchParams.get("id") ?? "";
@@ -200,9 +278,52 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 			const text = stringField(body, "text").trim();
 			const attachments = focusItems(body.attachments);
 			if (!text && attachments.length === 0) return send(res, 400, { error: "说点什么吧" });
-			if (!companion) return send(res, 409, { error: startError ?? "还没连上模型" });
-			companion.say(text, attachments);
+			const conv = convOf(body.conv);
+			if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+			if (!connection || !main()) return send(res, 409, { error: startError ?? "还没连上模型" });
+			const record = conv === MAIN ? undefined : cloneById(conv);
+			if (record && record.status !== "open") return send(res, 409, { error: "这个分身已经合并了，只能翻看" });
+			if (merging.has(conv)) return send(res, 409, { error: "这个分身正在合并" });
+			let target: Companion;
+			try {
+				target = await companionOf(conv);
+			} catch (error) {
+				return send(res, 500, { error: `分身没打开：${error instanceof Error ? error.message : String(error)}` });
+			}
+			target.say(text, attachments);
+			if (record) {
+				updateClone(conv, { updatedAt: Date.now() });
+				broadcastClones();
+			}
 			return send(res, 200, { ok: true });
+		}
+		case "/api/clones":
+			return send(res, 200, { clones: clonesView() });
+		case "/api/clones/new": {
+			// A blank clone: its session file is written once the first message is in it.
+			const id = newCloneId();
+			const manager = SessionManager.create(homedir(), CLONES_DIR);
+			const file = manager.getSessionFile();
+			if (!file) return send(res, 500, { error: "分身没建成" });
+			const record = addClone(id, file);
+			broadcastClones();
+			return send(res, 200, { clone: viewOf(record), clones: clonesView() });
+		}
+		case "/api/clones/fork":
+			return fork(res, body);
+		case "/api/clones/merge":
+			return merge(res, stringField(body, "id"));
+		case "/api/clones/drop":
+			return drop(res, stringField(body, "id"));
+		case "/api/clones/remove": {
+			// Only a merged or dropped clone: nothing runs in it, and what it handed over is in the main conversation.
+			const id = stringField(body, "id");
+			const record = isCloneId(id) ? cloneById(id) : undefined;
+			if (!record) return send(res, 404, { error: "这个分身已经不在了" });
+			if (record.status === "open") return send(res, 409, { error: "分身还没结束，先合并或丢掉再删" });
+			removeClone(id);
+			broadcastClones();
+			return send(res, 200, { clones: clonesView() });
 		}
 		case "/api/focus": {
 			// Folders stay in focus; anything else picked here is not a folder and is ignored.
@@ -254,27 +375,27 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 			addServers(parsed.servers);
 			// Lists the tools before answering, so the dialog can say whether they work.
 			const results = await Promise.all(parsed.servers.map(async ({ name }) => ({ name, ...(await probeAndRemember(name)) })));
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { results, servers: serverViews() });
 		}
 		case "/api/mcp/enable": {
 			const name = stringField(body, "name");
 			setServerEnabled(name, body.enabled === true);
 			if (body.enabled === true) void probeAndRemember(name);
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { servers: serverViews() });
 		}
 		case "/api/mcp/tool":
 			setToolEnabled(stringField(body, "name"), stringField(body, "tool"), body.enabled === true);
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { servers: serverViews() });
 		case "/api/mcp/remove":
 			removeServer(stringField(body, "name"));
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { servers: serverViews() });
 		case "/api/mcp/retry":
 			await probeAndRemember(stringField(body, "name"));
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { servers: serverViews() });
 		case "/api/skills/list":
 			return send(res, 200, { skills: listSkills() });
@@ -289,22 +410,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 				return { ok: true };
 			});
 			if ("error" in updated) return send(res, 400, updated);
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { skills: listSkills() });
 		}
 		case "/api/skills/create":
 			createSkill(stringField(body, "name").trim(), stringField(body, "description"), stringField(body, "body"));
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { skills: listSkills() });
 		case "/api/skills/remove":
 			removeSkill(stringField(body, "folder"));
-			companion?.reloadTools();
+			reloadAll();
 			return send(res, 200, { skills: listSkills() });
 		case "/api/skills/upload": {
 			const [picked] = await choosePaths('choose file with prompt "选一个 skill 的 zip 包" of type {"zip", "public.zip-archive"}');
 			if (!picked) return send(res, 200, { cancelled: true, skills: listSkills() });
 			const result = await installZip(picked);
-			if (result.installed.length) companion?.reloadTools();
+			if (result.installed.length) reloadAll();
 			return send(res, 200, { ...result, skills: listSkills() });
 		}
 		case "/api/backup/summary":
@@ -403,14 +524,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 		case "/api/agents/remove":
 			removeAgent(stringField(body, "id"));
 			return send(res, 200, agentsView());
-		case "/api/stop":
-			await companion?.stop();
+		case "/api/stop": {
+			const conv = convOf(body.conv);
+			if (conv !== undefined) await convs.get(conv)?.stop();
 			return send(res, 200, { ok: true });
-		case "/api/rewind":
-			return rewind(res, stringField(body, "id"));
-		case "/api/draft":
-			saveDraft(stringField(body, "text"), body.attachments);
+		}
+		case "/api/rewind": {
+			const conv = convOf(body.conv);
+			if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+			return rewind(res, conv, stringField(body, "id"));
+		}
+		case "/api/draft": {
+			const conv = convOf(body.conv);
+			if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+			saveDraft(stringField(body, "text"), body.attachments, conv);
 			return send(res, 200, { ok: true });
+		}
 		default:
 			return send(res, 404, { error: "not found" });
 	}
@@ -423,8 +552,8 @@ const HISTORY_PAGE = 30;
  * Up to HISTORY_PAGE lines that come right before index `before` of the full history (the newest ones without it),
  * with the index of the first one, so the page can ask for the lines before that next.
  */
-function historyPage(before?: number): { lines: ChatLine[]; start: number } {
-	const all = companion?.history() ?? [];
+function historyPage(conv: string, before?: number): { lines: ChatLine[]; start: number } {
+	const all = historyOf(conv);
 	const end = before === undefined ? all.length : Math.min(before, all.length);
 	const start = Math.max(0, end - HISTORY_PAGE);
 	return { lines: all.slice(start, end), start };
@@ -444,8 +573,200 @@ function agentsView() {
 	return { agents: listAgents(), skills: can.skills.map((skill) => skill.name), servers: can.servers, tools: OPTIONAL_TOOLS };
 }
 
-function state() {
-	const page = historyPage();
+/** Every line of a conversation: from its session when it is open, else from its file. */
+function historyOf(conv: string): ChatLine[] {
+	const open = convs.get(conv);
+	if (open) return open.history();
+	const branch = closedBranch(conv);
+	return branch ? linesOf(branch, homedir()) : [];
+}
+
+/** The entries of a clone that is not open, read from its file; undefined while it has none. */
+function closedBranch(conv: string) {
+	const record = conv === MAIN ? undefined : cloneById(conv);
+	if (!record || !existsSync(record.file)) return undefined;
+	return SessionManager.open(record.file, CLONES_DIR, homedir()).getBranch();
+}
+
+/**
+ * A conversation id from the page: "main" (or nothing) for the main one, else a clone that exists. Undefined when it
+ * names no conversation. Trust boundary: the value comes from the page.
+ */
+function convOf(value: unknown): string | undefined {
+	if (value === undefined || value === null || value === "" || value === MAIN) return MAIN;
+	return isCloneId(value) && cloneById(value) ? value : undefined;
+}
+
+/** The clone's companion, opened on its session file the first time it is needed. */
+async function companionOf(conv: string): Promise<Companion> {
+	const open = convs.get(conv);
+	if (open) return open;
+	const waiting = opening.get(conv);
+	if (waiting) return waiting;
+	const record = cloneById(conv);
+	if (!record || !connection) throw new Error("这个分身已经不在了");
+	const next = connection;
+	const work = openCompanion(next, gate, emitFor(conv), learnWindow, delegation, conv, sessionFor(conv, record.file));
+	opening.set(conv, work);
+	try {
+		const companion = await work;
+		convs.set(conv, companion);
+		return companion;
+	} finally {
+		opening.delete(conv);
+	}
+}
+
+/** Clones whose handover is being written; they take no messages meanwhile. */
+const merging = new Set<string>();
+
+/**
+ * A new clone split off right after a reply of hers: its session file is a copy of the conversation up to that reply
+ * (Pi's createBranchedSession, on a manager of its own, so the open session is not moved), the tool results of the
+ * reply's tool calls included, since a call without its result cannot be sent to the model again.
+ * Trust boundary: `conv` and `entry` come from the page.
+ */
+async function fork(res: ServerResponse, body: Record<string, unknown>): Promise<void> {
+	const conv = convOf(body.conv);
+	if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+	const entry = stringField(body, "entry");
+	const file = conv === MAIN ? main()?.file : (convs.get(conv)?.file ?? cloneById(conv)?.file);
+	if (!file || !existsSync(file)) return send(res, 409, { error: "这个对话还没有记录，没法分叉" });
+	const source = SessionManager.open(file, CLONES_DIR, homedir());
+	const branch = source.getBranch();
+	const at = branch.findIndex((item) => item.id === entry);
+	if (at < 0 || branch[at].type !== "message" || (branch[at] as { message: { role: string } }).message.role !== "assistant") {
+		return send(res, 404, { error: "找不到这条消息，可能已经撤销了" });
+	}
+	let end = at;
+	while (end + 1 < branch.length) {
+		const next = branch[end + 1];
+		if (next.type === "message" && next.message.role === "toolResult") end++;
+		else break;
+	}
+	let made: string | undefined;
+	try {
+		made = source.createBranchedSession(branch[end].id);
+	} catch (error) {
+		return send(res, 500, { error: `分叉没成功：${error instanceof Error ? error.message : String(error)}` });
+	}
+	if (!made) return send(res, 500, { error: "分叉没成功" });
+	const record = addClone(newCloneId(), made, { conv, entry });
+	broadcastClones();
+	send(res, 200, { clone: viewOf(record), clones: clonesView() });
+}
+
+/** Why a clone cannot be merged or dropped now, or undefined when it can. */
+function closable(id: string): { status: number; error: string } | undefined {
+	const record = isCloneId(id) ? cloneById(id) : undefined;
+	if (!record) return { status: 404, error: "这个分身已经不在了" };
+	if (record.status !== "open") return { status: 409, error: "这个分身已经合并过了" };
+	if (merging.has(id)) return { status: 409, error: "这个分身正在合并" };
+	if (!main()) return { status: 409, error: startError ?? "还没连上模型" };
+	return undefined;
+}
+
+/**
+ * Merges a clone back: she writes its handover from the clone's own context, the first three parts go into the
+ * main conversation quietly (no turn, no reply), the fourth into the diary. Then the clone is closed and kept for
+ * reading. Only while it is idle; when the handover fails the clone stays as it was and can be merged again.
+ */
+async function merge(res: ServerResponse, id: string): Promise<void> {
+	const problem = closable(id);
+	if (problem) return send(res, problem.status, { error: problem.error });
+	const record = cloneById(id)!;
+	// Never talked to: nothing to hand over, so nothing to keep either.
+	if (!existsSync(record.file)) return discard(res, id);
+	merging.add(id);
+	broadcastClones();
+	try {
+		const clone = await companionOf(id);
+		if (!clone.idle || gate.waiting(id)) return send(res, 409, { error: "分身还在忙，等她停下来再合并" });
+		const handover = await clone.handOver(record.name, connection?.contextWindow ?? 32_000);
+		const target = main();
+		if (!target) return send(res, 409, { error: startError ?? "主对话不在，过会儿再合并" });
+		await target.takeHandover(handover);
+		// The diary only after the handover is in: a failure before leaves no note of a merge that did not happen.
+		await clone.rememberHandover(handover).catch((error: unknown) => {
+			console.error("[serene] handover note failed:", error instanceof Error ? error.message : error);
+		});
+		merging.delete(id);
+		return close(res, id, "merged", handover);
+	} catch (error) {
+		return send(res, 500, { error: `合并没成功，分身还在：${error instanceof Error ? error.message : String(error)}` });
+	} finally {
+		if (merging.delete(id)) broadcastClones();
+	}
+}
+
+/** Deletes an open clone without a handover: what runs in it is stopped, then it is gone from the list and the disk. */
+async function drop(res: ServerResponse, id: string): Promise<void> {
+	const problem = closable(id);
+	if (problem) return send(res, problem.status, { error: problem.error });
+	await convs.get(id)?.stop();
+	return discard(res, id);
+}
+
+/** Closes a clone and removes it for good: its record, session file, draft and status card. */
+function discard(res: ServerResponse, id: string): void {
+	gate.rejectAll(id);
+	convs.get(id)?.dispose();
+	convs.delete(id);
+	dropCard(id);
+	removeClone(id);
+	broadcastClones();
+	send(res, 200, { clone: null, clones: clonesView(), handover: null });
+}
+
+function close(res: ServerResponse, id: string, status: "merged" | "dropped", handover?: unknown): void {
+	gate.rejectAll(id);
+	convs.get(id)?.dispose();
+	convs.delete(id);
+	dropCard(id);
+	const now = Date.now();
+	const record = updateClone(id, { status, endedAt: now, updatedAt: now });
+	broadcastClones();
+	send(res, 200, { clone: record ? viewOf(record) : null, clones: clonesView(), handover: handover ?? null });
+}
+
+/** A conversation's chat events go to the page with its id; a clone starting or stopping work changes the list. */
+function emitFor(conv: string): (event: ChatEvent) => void {
+	return (event) => {
+		broadcast({ ...event, conv });
+		if (conv !== MAIN && event.type === "busy") broadcastClones();
+	};
+}
+
+/** The clones as the session list shows them, with whether each is working now. */
+function clonesView() {
+	return listClones().map((record: CloneRecord) => ({
+		...viewOf(record),
+		busy: convs.get(record.id)?.busy ?? false,
+		merging: merging.has(record.id),
+		card: cardOf(record.id)?.status ?? "",
+	}));
+}
+
+function broadcastClones(): void {
+	broadcast({ type: "clones", clones: clonesView() });
+}
+
+function reloadAll(): void {
+	for (const companion of convs.values()) companion.reloadTools();
+}
+
+/** Closes every conversation; what they still had open waiting on the user is turned down. */
+function closeAll(): void {
+	gate.rejectAll();
+	for (const companion of convs.values()) companion.dispose();
+	convs.clear();
+}
+
+function state(conv = MAIN) {
+	const page = historyPage(conv);
+	const open = convs.get(conv);
+	const record = conv === MAIN ? undefined : cloneById(conv);
+	const ask = open ? open.pendingAsk() : record ? pendingAsk(closedBranch(conv) ?? []) : undefined;
 	return {
 		configured: connection !== undefined,
 		connection: connection && {
@@ -455,19 +776,22 @@ function state() {
 			vision: connection.vision === true,
 			apiKey: maskKey(connection.apiKey),
 		},
-		ready: companion !== undefined,
+		ready: main() !== undefined,
 		startError,
-		busy: companion?.busy ?? false,
-		status: companion?.status ?? "在线",
+		conv,
+		clone: record ? viewOf(record) : null,
+		clones: clonesView(),
+		busy: open?.busy ?? false,
+		status: open?.status ?? "在线",
 		history: page.lines,
 		historyStart: page.start,
 		approvals: gate.open(),
 		focus: shown(focusedFolders()),
 		// A question of hers the user has not answered: its buttons and the glowing input come back after a reload.
-		ask: companion?.pendingAsk() ?? null,
+		ask: ask ?? null,
 		trust,
 		tasks: delegation.list(),
-		draft: loadDraft(),
+		draft: loadDraft(conv),
 	};
 }
 
@@ -476,23 +800,27 @@ function state() {
  * of the file goes to backups first), and her session is opened again on what is left, so her context is that too.
  * Answers with the message's words and attachments, for the input. Only while she is idle and nothing waits on the user.
  */
-async function rewind(res: ServerResponse, id: string): Promise<void> {
-	if (!companion || !connection) return send(res, 409, { error: startError ?? "还没连上模型" });
-	if (!companion.idle || gate.open().length > 0) return send(res, 409, { error: "如心正在忙，等她停下来再撤销" });
+async function rewind(res: ServerResponse, conv: string, id: string): Promise<void> {
+	if (!main() || !connection) return send(res, 409, { error: startError ?? "还没连上模型" });
+	const record = conv === MAIN ? undefined : cloneById(conv);
+	if (record && record.status !== "open") return send(res, 409, { error: "这个分身已经合并了，只能翻看" });
+	const companion = await companionOf(conv).catch(() => undefined);
+	if (!companion) return send(res, 404, { error: "这个分身已经不在了" });
+	if (!companion.idle || gate.waiting(conv)) return send(res, 409, { error: "如心正在忙，等她停下来再撤销" });
 	const target = companion.rewindTarget(id);
 	if (!target) return send(res, 404, { error: "找不到这条消息，可能已经撤销过了" });
 	// Closed first, so nothing of hers writes into the file while it is cut.
-	gate.rejectAll();
+	gate.rejectAll(conv);
 	companion.dispose();
-	companion = undefined;
-	stopReminders();
+	convs.delete(conv);
 	let problem: string | undefined;
 	try {
 		cutFrom(target.file, id);
 	} catch (error) {
 		problem = error instanceof Error ? error.message : String(error);
 	}
-	await start(connection);
+	// The main conversation is opened again at once, the reminders with it; a clone opens on its next message.
+	if (conv === MAIN) await start(connection);
 	if (problem) return send(res, 500, { error: `撤销没成功：${problem}` });
 	send(res, 200, { text: target.text, attachments: target.attachments });
 }
@@ -543,9 +871,8 @@ async function withVision(next: Connection): Promise<Connection> {
 
 /** 设置 > 初始化: forgets the connection but keeps the chat history; the page then quits the app. */
 async function reset(res: ServerResponse): Promise<void> {
-	gate.rejectAll();
-	companion?.dispose();
-	companion = undefined;
+	closeAll();
+	stopReminders();
 	connection = undefined;
 	startError = undefined;
 	clearConnection();
@@ -572,11 +899,11 @@ function dayStamp(): string {
 async function importBackup(res: ServerResponse, id: string, parts: Part[]): Promise<void> {
 	if (parts.length === 0) return send(res, 400, { error: "至少选一项" });
 	const chat = parts.includes("chat");
-	if (chat && companion?.busy) return send(res, 409, { error: "如心正在忙，等她说完再导入聊天记录" });
+	if (chat && [...convs.values()].some((companion) => companion.busy)) {
+		return send(res, 409, { error: "如心正在忙，等她说完再导入聊天记录" });
+	}
 	if (chat) {
-		gate.rejectAll();
-		companion?.dispose();
-		companion = undefined;
+		closeAll();
 		stopReminders();
 	}
 	let result: ReturnType<typeof importStaged> | undefined;
@@ -624,21 +951,24 @@ function explain(problem: Problem, detail: string): string {
 	}
 }
 
+/**
+ * Opens the main conversation again on `next`. Clones that were open are closed too, since they run on the same
+ * connection; each opens again on its next message.
+ */
 async function start(next: Connection): Promise<void> {
-	gate.rejectAll();
-	companion?.dispose();
-	companion = undefined;
+	closeAll();
 	startError = undefined;
 	stopReminders();
 	try {
 		await delegation.connect(next);
-		companion = await openCompanion(next, gate, broadcast, learnWindow, delegation);
+		const companion = await openCompanion(next, gate, emitFor(MAIN), learnWindow, delegation, MAIN, sessionFor(MAIN));
+		convs.set(MAIN, companion);
 		delegation.mainReady();
-		// Reminders fire into whoever runs now; started once the companion exists, stopped when it goes.
+		// Reminders always fire into the main conversation; started once it exists, stopped when it goes.
 		startReminders({
 			// A late one carries what it was and how late, so the gate asks before she acts on it.
 			fire: (text, reminder, missed) => {
-				companion?.reminderFired(text, missed ? `${clipped(reminder.text)}（${missed}）` : undefined);
+				main()?.reminderFired(text, missed ? `${clipped(reminder.text)}（${missed}）` : undefined);
 			},
 		});
 	} catch (error) {

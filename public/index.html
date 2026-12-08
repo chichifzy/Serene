@@ -60,6 +60,8 @@
 	.msg.user .msg-copy { right: 100%; padding-right: 6px; justify-items: end; }
 	/* Beside the copy button of your own bubbles: takes the conversation back to before that message. Its box starts
 	   where the copy button's ends, so the pointer can cross from one to the other. Greyed out while she is busy. */
+	.msg.serene .msg-fork { left: calc(100% + 26px); width: 22px; padding-left: 0; justify-items: center; }
+	body.no-fork .msg-fork { display: none; }
 	.msg.user .msg-rewind { right: calc(100% + 26px); width: 22px; padding-right: 0; justify-items: center; }
 	body.no-rewind .msg-rewind, .msg-rewind.pending { opacity: 0 !important; pointer-events: none !important; }
 	body.no-rewind .msg:hover .msg-rewind:not(.pending) { opacity: .35 !important; cursor: default; }
@@ -434,6 +436,27 @@
 	.viewbar button { font-size: 12.5px; padding: 3px 12px; border-radius: 999px; flex: none; }
 	.view-hint { text-align: center; font-size: 12px; color: var(--muted); padding: 2px 0; }
 	body:not(.viewing) #viewBar, body:not(.viewing) #viewHint { display: none; }
+	/* A clone merged back or dropped: it can be read, not talked to. */
+	body:not(.archived) #archivedHint { display: none; }
+	body.archived #composer, body.archived #attachTray, body.archived #mcpOffer, body.archived #askBar { display: none !important; }
+	.session.closed .s-title, .session.closed .s-sub { opacity: .5; }
+	/* Merge and drop on an open clone's row: small text chips; spans, since a button can't sit inside the row's button. */
+	.s-act { flex: none; font-size: 11.5px; line-height: 1; padding: 5px 7px; border-radius: 6px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+	.s-act:hover { color: var(--text); background: var(--line); }
+	.s-act.merge { color: var(--accent); }
+	.s-act.confirm { color: var(--danger); }
+	.s-act.confirm:hover { background: #f6e4df; }
+	.s-act.busy { cursor: default; background: none; color: var(--muted); }
+	/* A clone merged back: one quiet line in the main conversation that opens into its handover. */
+	.note.merge { max-width: 86%; border: none; background: none; padding: 0; font-size: 12px; color: var(--muted); cursor: pointer; text-align: center; }
+	.note.merge b { font-weight: 500; color: var(--text); opacity: .72; }
+	.note.merge .chev { display: inline-block; font-size: 10px; margin-left: 3px; transition: transform .15s; }
+	.note.merge.open .chev { transform: rotate(90deg); }
+	.merge-card { align-self: center; width: 100%; max-width: 86%; margin-top: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 12.5px; line-height: 1.6; }
+	.merge-card h3 { margin: 6px 0 2px; font-size: 12px; font-weight: 500; color: var(--muted); }
+	.merge-card h3:first-child { margin-top: 0; }
+	.merge-card p { margin: 0; white-space: pre-wrap; }
+	.session.add .s-title { color: var(--accent); }
 	body.viewing #composer, body.viewing #focusTray, body.viewing #attachTray, body.viewing #mcpOffer, body.viewing #askBar { display: none !important; }
 	/* In the main chat: an agent handed a task back. A click opens its chat. */
 	.note.task { border: none; background: none; padding: 0; font-size: 12px; color: var(--muted); max-width: 86%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -572,6 +595,7 @@
 	<div class="tray hidden" id="focusTray"><span class="label">如心正在关注</span></div>
 	<div class="tray hidden" id="attachTray"><span class="label">随消息发送</span></div>
 	<div class="view-hint" id="viewHint">这是如心和代理之间的对话，你只能看</div>
+	<div class="view-hint" id="archivedHint"></div>
 	<div class="composer" id="composer">
 		<textarea id="input" rows="1" placeholder="说点什么…"></textarea>
 		<button class="round" id="plusBtn" title="让如心关注一个文件夹或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg></button>
@@ -705,6 +729,8 @@ const ui = {
 	tasks: [],
 	/** The task whose chat is shown instead of the main one, or null; its status line; who does its actions. */
 	view: null, viewTask: null, viewStatus: "", actor: "如心",
+	/** The conversation of hers on screen (when no agent's chat is): "main", or a clone's id; that clone; every clone. */
+	conv: "main", clone: null, clones: [], mainBusy: false,
 };
 
 /** Messages to the macOS app (mac/Sources/ChatWindowController.swift); in a browser there is no one to tell. */
@@ -1329,6 +1355,54 @@ function addRewindButton(bubble, id) {
 	bubble.append(button);
 }
 
+const FORK_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-2 3-4.2 3.6L4.5 11"/></svg>';
+
+/** Her bubble's fork button: a new clone carries the conversation up to this reply. `bubble.dataset.entry` is the reply's entry. */
+function addForkButton(bubble) {
+	if (ui.view !== null || bubble.querySelector(":scope > .msg-fork")) return;
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "msg-copy msg-fork";
+	button.title = "从这里分出一个分身";
+	button.setAttribute("aria-label", "从这条消息分出一个分身");
+	// Fixed markup of our own; no message text goes through innerHTML here.
+	button.innerHTML = FORK_ICON;
+	button.addEventListener("click", (event) => {
+		event.stopPropagation();
+		if (bubble.dataset.entry) forkFrom(bubble.dataset.entry, button);
+	});
+	bubble.append(button);
+}
+
+/** Her reply is stored now: every bubble of it can be forked from. */
+function replyStored(id) {
+	for (const bubble of ui.lastReply ?? []) {
+		if (!bubble.isConnected) continue;
+		bubble.dataset.entry = id;
+		if (!bubble.classList.contains("typing")) addForkButton(bubble);
+	}
+	ui.lastReply = null;
+}
+
+let forking = false;
+
+async function forkFrom(entry, button) {
+	if (forking) return;
+	forking = true;
+	button.disabled = true;
+	try {
+		const { clone, clones } = await api("/api/clones/fork", { conv: ui.conv, entry });
+		setClones(clones);
+		await openConv(clone.id);
+		$("input").focus();
+	} catch (error) {
+		addNote(error.message, true);
+	} finally {
+		forking = false;
+		button.disabled = false;
+	}
+}
+
 /** A sent message is stored now: its bubble, the oldest of yours still waiting with these words, gets its id. */
 function userStored(id, text) {
 	const bubble = [...chatBox().querySelectorAll(".msg.user:not([data-id])")].find((el) => el.dataset.text === text);
@@ -1339,7 +1413,7 @@ function userStored(id, text) {
 
 /** Rewinding waits until she is just 在线: not working, not waiting for a yes, and the page is connected. */
 function canRewind() {
-	return ui.ready && ui.view === null && !ui.busy && !ui.offline && ui.approvals.size === 0 && ui.activity === "在线";
+	return ui.ready && ui.view === null && !archived() && !ui.busy && !ui.offline && approvalsHere() === 0 && ui.activity === "在线";
 }
 
 function syncRewind() {
@@ -1380,7 +1454,7 @@ async function runRewind() {
 	$("rewindFound").textContent = "正在撤销…";
 	$("rewindFound").className = "found";
 	try {
-		const result = await api("/api/rewind", { id: bubble.dataset.id });
+		const result = await api("/api/rewind", { id: bubble.dataset.id, conv: ui.conv });
 		closeRewindDialog(true);
 		await loadState();
 		const input = $("input");
@@ -1520,7 +1594,7 @@ function popReplyBubble(el) {
  * this on every delta: only a bubble whose text changed is rendered again, and the last one shows the typing cursor.
  * New bubbles go right after the reply's last one, so a message sent meanwhile does not split the reply.
  */
-function showReply(text, bubbles, typing, animate = true, at = undefined) {
+function showReply(text, bubbles, typing, animate = true, at = undefined, entry = undefined) {
 	// Every bubble of one reply carries the time its first one showed, the way the history keeps it. From the
 	// history `at` is given, null when the line has none; live, it is now.
 	const shownAt = at !== undefined ? at : bubbles[0] ? bubbles[0].dataset.at : Date.now();
@@ -1541,6 +1615,7 @@ function showReply(text, bubbles, typing, animate = true, at = undefined) {
 			bubbles.push(el);
 		}
 		el.classList.toggle("report", report);
+		if (entry) el.dataset.entry = entry;
 		if (el.dataset.text !== part) {
 			el.dataset.text = part;
 			renderMarkdown(part, el);
@@ -1550,8 +1625,13 @@ function showReply(text, bubbles, typing, animate = true, at = undefined) {
 		// The copy button comes once the bubble is whole: the typing cursor sits on the bubble's last child, and
 		// rendering replaces the children, the button with them.
 		const button = el.querySelector(":scope > .msg-copy");
-		if (typingHere) button?.remove();
-		else if (!button) addCopyButton(el);
+		if (typingHere) {
+			button?.remove();
+			el.querySelector(":scope > .msg-fork")?.remove();
+		} else {
+			if (!button) addCopyButton(el);
+			if (el.dataset.entry) addForkButton(el);
+		}
 	});
 	for (const el of bubbles.splice(parts.length)) el.remove();
 	scrollDown();
@@ -1968,9 +2048,21 @@ function addChanges(files) {
 function renderStatus() {
 	syncRewind();
 	let text = ui.activity;
-	if (ui.approvals.size > 0) text = "等你点头";
+	if (approvalsHere() > 0) text = "等你点头";
 	if (ui.offline) text = "连不上了，重连中…";
 	$("status").textContent = text;
+}
+
+/** Approvals open for the conversation on screen; the others' wait in the same list, marked with where they are from. */
+function approvalsHere() {
+	let count = 0;
+	for (const box of ui.approvals.values()) if ((box.dataset.conv || "main") === ui.conv) count++;
+	return count;
+}
+
+/** Whether the clone on screen was merged back or dropped: then it can only be read. */
+function archived() {
+	return ui.view === null && ui.clone !== null && ui.clone.status !== "open";
 }
 
 function setBusy(busy) {
@@ -2017,6 +2109,16 @@ function addApproval(request) {
 	approve.onclick = () => answer(true);
 	actions.append(reject, approve);
 	box.append(title);
+	if (request.conv) box.dataset.conv = request.conv;
+	const where = request.from ? null : request.conv || "main";
+	if (where !== null && where !== ui.conv) {
+		const clone = ui.clones.find((item) => item.id === where);
+		const label = where === "main" ? "来自主对话" : `来自${clone ? `「${clone.name}」` : "如心的分身"}`;
+		const from = el("button", "link", `${label} ›`);
+		from.style.alignSelf = "flex-start";
+		from.onclick = () => openConv(where).catch(() => {});
+		box.append(from);
+	}
 	if (request.from) {
 		const task = ui.tasks.find((item) => item.id === request.from.task);
 		const from = el("button", "link", task ? `来自任务 #${task.number}「${task.title}」 ›` : "来自如心派出的任务 ›");
@@ -2050,7 +2152,7 @@ function removeApproval(id) {
 
 const NOTICE_CHARS = 60;
 /** Her latest reply in the running turn, and whether the turn ended in a question (notified already). */
-const notice = { reply: "", asked: false };
+const notices = {};
 
 /** A reply's first words as plain text, for a notification. */
 function noticeText(text) {
@@ -2070,20 +2172,24 @@ function notify(title, text) {
 
 /** Her own chat only: a turn's last reply once the turn is over, a question, an approval request, a finished task. */
 function noticeEvent(event) {
+	const conv = event.conv ?? "main";
+	const notice = (notices[conv] ??= { reply: "", asked: false });
+	const clone = conv === "main" ? null : ui.clones.find((item) => item.id === conv);
+	const who = clone ? `如心 · ${clone.name}` : "如心";
 	switch (event.type) {
 		case "busy":
 			if (event.busy) Object.assign(notice, { reply: "", asked: false });
-			else if (notice.reply && !notice.asked) notify("如心", notice.reply);
+			else if (notice.reply && !notice.asked) notify(who, notice.reply);
 			break;
 		case "reply":
 			if (event.text.trim()) notice.reply = event.text;
 			break;
 		case "ask":
 			notice.asked = true;
-			notify("如心问你", event.ask.question);
+			notify(`${who}问你`, event.ask.question);
 			break;
 		case "approval":
-			notify("如心等你同意", event.title);
+			notify(`${event.conv ? "如心的分身" : "如心"}等你同意`, event.title);
 			break;
 		case "task": {
 			const words = { done: "交回了", failed: "没做成", stopped: "停下了", interrupted: "被打断了" };
@@ -2095,7 +2201,7 @@ function noticeEvent(event) {
 
 /** A click on a notification: the app has brought the window up; her chat is what the notification was about. */
 window.sereneNotificationOpened = () => {
-	if (ui.view !== null) backToMain();
+	if (ui.view !== null || ui.conv !== "main") openConv("main").catch(() => {});
 };
 
 function onEvent(event) {
@@ -2107,6 +2213,8 @@ function onEvent(event) {
 			return removeApproval(event.id);
 		case "tasks":
 			return setTasks(event.tasks);
+		case "clones":
+			return setClones(event.clones);
 		case "task_event":
 			if (ui.view !== event.task) return;
 			if (event.event.type === "activity") {
@@ -2115,6 +2223,10 @@ function onEvent(event) {
 			}
 			return applyChat(event.event);
 	}
+	// The main conversation working shows as a spinner in the list while another one is on screen.
+	if (event.type === "busy" && (event.conv ?? "main") === "main") ui.mainBusy = event.busy;
+	// Another conversation of hers: it is loaded afresh when the page switches to it.
+	if ((event.conv ?? "main") !== ui.conv) return;
 	// While an agent's chat is shown, the main one is reloaded on the way back; only 如心's status stays current.
 	if (ui.view !== null) {
 		if (event.type === "activity") {
@@ -2142,7 +2254,7 @@ function applyChat(event) {
 			break;
 		case "reply":
 			// The final text replaces what streamed; an empty reply (only tool calls) removes its bubbles.
-			showReply(event.text, ui.streaming?.bubbles ?? [], false);
+			ui.lastReply = showReply(event.text, ui.streaming?.bubbles ?? [], false);
 			ui.streaming = null;
 			if (event.text) tuckToolRun();
 			break;
@@ -2179,6 +2291,12 @@ function applyChat(event) {
 			break;
 		case "user_entry":
 			userStored(event.id, event.text);
+			break;
+		case "serene_entry":
+			replyStored(event.id);
+			break;
+		case "merge":
+			addMergeNote(event.handover);
 			break;
 	}
 }
@@ -2244,7 +2362,16 @@ function connectEvents() {
 }
 
 async function loadState() {
-	const state = await api("/api/state");
+	let state;
+	try {
+		state = await api(`/api/state?conv=${encodeURIComponent(ui.conv)}`);
+	} catch (error) {
+		// The clone on screen is gone (deleted, or a backup was imported): back to the main conversation.
+		if (ui.conv === "main") throw error;
+		draftConv = null;
+		ui.conv = "main";
+		state = await api("/api/state");
+	}
 	ui.configured = state.configured;
 	ui.ready = state.ready;
 	ui.saved = state.connection || null;
@@ -2255,6 +2382,9 @@ async function loadState() {
 		return;
 	}
 	leaveView();
+	ui.clone = state.clone ?? null;
+	setClones(state.clones ?? []);
+	renderConvHead();
 	setTasks(state.tasks ?? []);
 	clearBashCards();
 	$("chat").replaceChildren();
@@ -2262,7 +2392,9 @@ async function loadState() {
 	ui.loadingOlder = false;
 	ui.historyStart = ui.newestStart = state.historyStart ?? 0;
 	renderLines(state.history);
-	if (state.history.length === 0 && ui.historyStart === 0) addNote("今天想聊点什么？");
+	if (state.history.length === 0 && ui.historyStart === 0) {
+		addNote(ui.clone ? "开始与 如心 的分身聊天，放心，她还是同一个如心。" : "今天想聊点什么？");
+	}
 	$("approvals").replaceChildren();
 	ui.approvals.clear();
 	for (const request of state.approvals) addApproval(request);
@@ -2270,6 +2402,7 @@ async function loadState() {
 	showAsk(state.ask ?? null);
 	restoreDraft(state.draft);
 	ui.activity = state.status;
+	if (ui.conv === "main") ui.mainBusy = state.busy;
 	setBusy(state.busy);
 	renderStatus();
 	// Once the chat is laid out: when the newest lines do not fill it, there is nothing to scroll, so load more now.
@@ -2283,7 +2416,8 @@ function renderLines(lines) {
 		else if (line.role === "task") addTaskNote(line.task, false);
 		else if (line.role === "action") addAction(line.action, false);
 		else if (line.role === "bash") addBash(line.run, false);
-		else if (line.role === "serene") showReply(line.text, [], false, false, line.at ?? null);
+		else if (line.role === "serene") showReply(line.text, [], false, false, line.at ?? null, line.id);
+		else if (line.role === "merge") addMergeNote(line.handover, false);
 		else {
 			if (line.text) addLine(line.role, line.text, false, line.at ?? null, line.id);
 			if (line.attachments?.length) addSentFiles(line.attachments, false);
@@ -2352,7 +2486,7 @@ async function loadOlder() {
 	const gen = ui.historyGen;
 	ui.loadingOlder = true;
 	try {
-		const page = await api(`/api/history?before=${ui.historyStart}${ui.view ? `&task=${encodeURIComponent(ui.view)}` : ""}`);
+		const page = await api(`/api/history?before=${ui.historyStart}${ui.view ? `&task=${encodeURIComponent(ui.view)}` : `&conv=${encodeURIComponent(ui.conv)}`}`);
 		// The chat was loaded again meanwhile; these lines may not fit it any more.
 		if (gen !== ui.historyGen) return false;
 		const box = document.createElement("div");
@@ -2469,7 +2603,7 @@ function renderAttachments() {
 		renderAttachments();
 	});
 	syncSend();
-	if (draftLoaded) saveDraftSoon();
+	if (draftConv !== null) saveDraftSoon();
 }
 
 /** The files a message carried, as chips under its bubble. */
@@ -2529,7 +2663,7 @@ async function send() {
 	if (text) addLine("user", text);
 	if (attachments.length) addSentFiles(attachments);
 	try {
-		await api("/api/say", { text, attachments: attachments.map((item) => item.path) });
+		await api("/api/say", { text, attachments: attachments.map((item) => item.path), conv: ui.conv });
 	} catch (error) {
 		addNote(error.message, true);
 	}
@@ -2577,15 +2711,17 @@ function showAsk(ask) {
 
 const DRAFT_SAVE_MS = 400;
 let draftTimer = 0;
-let draftLoaded = false;
+/** The conversation whose draft the input holds now; null until one is put back, and while switching. */
+let draftConv = null;
 
 function draftBody() {
-	return { text: $("input").value, attachments: ui.attachments.map((item) => item.path) };
+	return { text: $("input").value, attachments: ui.attachments.map((item) => item.path), conv: draftConv ?? "main" };
 }
 
 function saveDraftNow() {
 	clearTimeout(draftTimer);
 	draftTimer = 0;
+	if (draftConv === null) return;
 	api("/api/draft", draftBody()).catch(() => {});
 }
 
@@ -2594,10 +2730,13 @@ function saveDraftSoon() {
 	draftTimer = setTimeout(saveDraftNow, DRAFT_SAVE_MS);
 }
 
-/** Once per page load, into an input still empty; a reconnect later must not put back what was typed since. */
+/**
+ * Once per conversation shown, into an input still empty; a reconnect later must not put back what was typed since.
+ * Switching conversations saves the input first and empties it (openConv), so the next one's draft goes in.
+ */
 function restoreDraft(draft) {
-	if (draftLoaded) return;
-	draftLoaded = true;
+	if (draftConv === ui.conv) return;
+	draftConv = ui.conv;
 	if (!draft) return;
 	const input = $("input");
 	if (input.value === "" && draft.text) input.value = draft.text;
@@ -2608,7 +2747,7 @@ function restoreDraft(draft) {
 
 // The window closing or reloading: a save still waiting goes out now.
 window.addEventListener("pagehide", () => {
-	if (!draftTimer) return;
+	if (!draftTimer || draftConv === null) return;
 	clearTimeout(draftTimer);
 	fetch("/api/draft", {
 		method: "POST",
@@ -3628,18 +3767,191 @@ $("partsDialog").addEventListener("mousedown", (event) => {
 
 const STATUS_WORDS = { queued: "排队中", running: "进行中", done: "已完成", failed: "没做成", stopped: "已停止", interrupted: "被打断" };
 const RECENT_STEP = 5;
-const sessionUi = { recent: RECENT_STEP, ctxTask: null, confirm: null };
+const sessionUi = { recent: RECENT_STEP, recentClones: 3, ctxTask: null, confirm: null };
 const BIN_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M6.5 4V2.5h3V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v4.5M9.2 6.5v4.5"/></svg>';
 const TICK_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>';
 
 const isLive = (task) => task.status === "running" || task.status === "queued";
 
-function setTasks(tasks) {
-	ui.tasks = tasks;
-	const live = tasks.filter(isLive).length;
+/** The badge on 会话: agents' tasks and clones of hers that are working now. */
+function renderBadge() {
+	const live = ui.tasks.filter(isLive).length + ui.clones.filter((clone) => clone.busy).length;
 	const badge = $("sessionBadge");
 	badge.textContent = String(live);
 	badge.classList.toggle("hidden", live === 0);
+}
+
+function setClones(clones) {
+	ui.clones = clones;
+	if (ui.clone) {
+		const fresh = clones.find((item) => item.id === ui.clone.id);
+		if (fresh) {
+			ui.clone = fresh;
+			renderConvHead();
+		}
+	}
+	renderBadge();
+	if (!$("sessionMenu").classList.contains("hidden")) renderSessionMenu();
+}
+
+const CLONE_WORDS = { open: "", merged: "已合并", dropped: "已丢掉" };
+
+/** The header names the clone on screen; a closed one shows why the input is gone. */
+function renderConvHead() {
+	const clone = ui.clone;
+	document.querySelector("#header .name").textContent = clone ? `如心 · ${clone.name}` : "如心";
+	document.body.classList.toggle("archived", archived());
+	$("archivedHint").textContent = clone && clone.status !== "open"
+		? `这个分身${CLONE_WORDS[clone.status]}，只能翻看，不能再聊了`
+		: "";
+	syncRewind();
+}
+
+/** Clones whose merge this page asked for and is waiting on; the server's list says so too (`merging`). */
+const mergingHere = new Set();
+
+/** She writes the clone's handover and the main conversation takes it quietly; the clone stays, for reading only. */
+async function mergeClone(clone) {
+	if (clone.status !== "open" || clone.merging || mergingHere.has(clone.id)) return;
+	mergingHere.add(clone.id);
+	renderSessionMenuIfOpen();
+	try {
+		const result = await api("/api/clones/merge", { id: clone.id });
+		setClones(result.clones);
+		if (ui.view === null && ui.conv === clone.id) addNote("已经合并回主对话，这个分身现在只能翻看");
+	} catch (error) {
+		addNote(error.message, true);
+	} finally {
+		mergingHere.delete(clone.id);
+		renderSessionMenuIfOpen();
+	}
+}
+
+/** Deletes an open clone without a handover; when it is on screen the page goes back to the main conversation. */
+async function dropClone(clone) {
+	try {
+		const result = await api("/api/clones/drop", { id: clone.id });
+		const shown = ui.view === null && ui.conv === clone.id;
+		setClones(result.clones);
+		if (shown) await openConv("main");
+	} catch (error) {
+		addNote(error.message, true);
+	}
+}
+
+/** A merged or dropped clone, gone for good; when it is on screen the page goes back to the main conversation. */
+async function removeClone(clone) {
+	try {
+		const result = await api("/api/clones/remove", { id: clone.id });
+		const shown = ui.view === null && ui.conv === clone.id;
+		setClones(result.clones);
+		if (shown) await openConv("main");
+	} catch (error) {
+		addNote(error.message, true);
+	}
+}
+
+function renderSessionMenuIfOpen() {
+	if (!$("sessionMenu").classList.contains("hidden")) renderSessionMenu();
+}
+
+/** A clone merged back, in the main conversation: one quiet line that opens into what it handed over. */
+function addMergeNote(handover, animate = true) {
+	const line = el("button", "note merge" + (animate ? entering("fade") : ""));
+	line.type = "button";
+	line.append("分身", el("b", "", `「${handover.clone}」`), "合并回来了");
+	line.append(el("span", "chev", "›"));
+	const card = el("div", "merge-card hidden");
+	const parts = [["结论", handover.conclusions], ["做过的事", handover.done], ["没做完的", handover.open]];
+	for (const [title, text] of parts) {
+		if (!text) continue;
+		card.append(el("h3", "", title), el("p", "", text));
+	}
+	if (!card.childElementCount) card.append(el("p", "", "这个分身没留下要交接的内容"));
+	line.onclick = () => {
+		const open = card.classList.toggle("hidden") === false;
+		line.classList.toggle("open", open);
+		if (open) scrollDown();
+	};
+	chatBox().append(line, card);
+	scrollDown();
+}
+
+/**
+ * Shows conversation `conv` of hers ("main", or a clone's id). The input belongs to the conversation it was typed in:
+ * it is saved and emptied first, and the next one's draft goes in.
+ */
+async function openConv(conv) {
+	if (ui.view === null && ui.conv === conv) return;
+	if (draftConv !== null) saveDraftNow();
+	draftConv = null;
+	$("input").value = "";
+	ui.attachments = [];
+	renderAttachments();
+	autosize();
+	showAsk(null);
+	ui.conv = conv;
+	ui.clone = conv === "main" ? null : ui.clones.find((item) => item.id === conv) ?? null;
+	await loadState();
+}
+
+async function newClone() {
+	try {
+		const { clone, clones } = await api("/api/clones/new", {});
+		setClones(clones);
+		await openConv(clone.id);
+		$("input").focus();
+	} catch (error) {
+		addNote(error.message, true);
+	}
+}
+
+function cloneItem(clone) {
+	const merging = clone.status === "open" && (clone.merging || mergingHere.has(clone.id));
+	const words = clone.status === "open" ? (merging ? "合并中…" : clone.busy ? "在忙" : clone.card || (clone.forked ? "分叉出来的" : "空白开始")) : CLONE_WORDS[clone.status];
+	const when = whenText(clone.endedAt ?? clone.updatedAt);
+	const item = sessionItem(clone.name, `${when} · ${words}`, ui.view === null && ui.conv === clone.id, clone.busy);
+	if (clone.status !== "open") item.classList.add("closed");
+	item.onclick = () => {
+		closeSessionMenu();
+		openConv(clone.id).catch((error) => addNote(error.message, true));
+	};
+	if (clone.status !== "open") {
+		item.append(binButton(`del:${clone.id}`, "删除这个分身", () => removeClone(clone)));
+	} else if (merging) {
+		item.append(rowAction("合并中…", "merge busy", "她在写交接，写完会交给主对话", null));
+	} else {
+		item.append(rowAction("合并", "merge", "把这个分身聊到的交给主对话，然后结束它", () => mergeClone(clone)));
+		const key = `drop:${clone.id}`;
+		const armed = sessionUi.confirm === key;
+		item.append(rowAction(armed ? "确认删除" : "删除", armed ? "confirm" : "", armed ? "再点一下删除，不交接，聊过的都不留" : "不交接，直接删掉这个分身", () => {
+			if (!armed) {
+				sessionUi.confirm = key;
+				renderSessionMenu();
+				return;
+			}
+			sessionUi.confirm = null;
+			dropClone(clone);
+		}));
+	}
+	return item;
+}
+
+/** One chip on a clone's row; a click on it does `run` and does not open the clone. */
+function rowAction(text, className, title, run) {
+	const chip = el("span", `s-act ${className}`.trim(), text);
+	chip.setAttribute("role", "button");
+	chip.title = title;
+	chip.onclick = (event) => {
+		event.stopPropagation();
+		if (run) run();
+	};
+	return chip;
+}
+
+function setTasks(tasks) {
+	ui.tasks = tasks;
+	renderBadge();
 	if (!$("sessionMenu").classList.contains("hidden")) renderSessionMenu();
 	if (ui.view) {
 		const task = tasks.find((item) => item.id === ui.view);
@@ -3692,22 +4004,26 @@ function taskItem(task) {
 
 /** First click arms it (red tick), second click deletes; clicking anywhere else in the list disarms it. */
 function deleteButton(task) {
-	const armed = sessionUi.confirm === task.id;
+	return binButton(task.id, "删除会话", () => removeTask(task));
+}
+
+function binButton(key, title, remove) {
+	const armed = sessionUi.confirm === key;
 	const button = el("span", "s-del" + (armed ? " confirm" : ""));
 	button.setAttribute("role", "button");
-	button.title = armed ? "再点一下删除" : "删除会话";
+	button.title = armed ? "再点一下删除" : title;
 	button.setAttribute("aria-label", button.title);
 	// Static SVG strings defined above, no reply text goes in here.
 	button.innerHTML = armed ? TICK_SVG : BIN_SVG;
 	button.onclick = (event) => {
 		event.stopPropagation();
 		if (!armed) {
-			sessionUi.confirm = task.id;
+			sessionUi.confirm = key;
 			renderSessionMenu();
 			return;
 		}
 		sessionUi.confirm = null;
-		removeTask(task);
+		remove();
 	};
 	return button;
 }
@@ -3724,20 +4040,40 @@ async function removeTask(task) {
 
 function renderSessionMenu() {
 	const menu = $("sessionMenu");
-	const main = sessionItem("如心 & 我", "你们俩的聊天", ui.view === null, false);
+	const main = sessionItem("如心 & 我", "主对话", ui.view === null && ui.conv === "main", (ui.conv !== "main" || ui.view !== null) && ui.mainBusy === true);
 	main.onclick = () => {
 		closeSessionMenu();
-		if (ui.view !== null) backToMain();
+		openConv("main").catch((error) => addNote(error.message, true));
 	};
 	const items = [main];
+	items.push(el("div", "s-sep", "分身"));
+	const add = sessionItem("＋ 新建分身", "另开一个对话，她还是同一个如心", false, false);
+	add.classList.add("add");
+	add.onclick = () => {
+		closeSessionMenu();
+		newClone();
+	};
+	items.push(add);
+	items.push(...ui.clones.filter((clone) => clone.status === "open").map(cloneItem));
+	const closed = ui.clones.filter((clone) => clone.status !== "open");
+	items.push(...closed.slice(0, sessionUi.recentClones).map(cloneItem));
+	if (closed.length > sessionUi.recentClones) {
+		const more = el("button", "link", `更早的分身（还有 ${closed.length - sessionUi.recentClones} 个）`);
+		more.onclick = (event) => {
+			event.stopPropagation();
+			sessionUi.recentClones += RECENT_STEP;
+			renderSessionMenu();
+		};
+		const fold = el("div", "s-fold");
+		fold.append(more);
+		items.push(fold);
+	}
 	const live = ui.tasks.filter(isLive);
 	const ended = ui.tasks.filter((task) => !isLive(task));
-	if (live.length) {
-		items.push(el("div", "s-sep", "进行中"));
-		items.push(...live.map(taskItem));
-	}
-	items.push(el("div", "s-sep", "最近"));
-	if (ended.length === 0) items.push(el("div", "s-empty", live.length ? "还没有做完的任务" : "如心还没派过任务"));
+	// One section for her agents' tasks: those still at work (with a spinner) first, then the ended ones.
+	items.push(el("div", "s-sep", "代理"));
+	items.push(...live.map(taskItem));
+	if (live.length === 0 && ended.length === 0) items.push(el("div", "s-empty", "如心还没派过任务"));
 	items.push(...ended.slice(0, sessionUi.recent).map(taskItem));
 	const fold = el("div", "s-fold");
 	if (ended.length > sessionUi.recent) {
@@ -3767,6 +4103,7 @@ function renderSessionMenu() {
 function openSessionMenu() {
 	const menu = $("sessionMenu");
 	sessionUi.recent = RECENT_STEP;
+	sessionUi.recentClones = 3;
 	sessionUi.confirm = null;
 	renderSessionMenu();
 	menu.style.top = `${$("header").getBoundingClientRect().bottom + 4}px`;
@@ -3774,6 +4111,7 @@ function openSessionMenu() {
 	$("sessionsBtn").setAttribute("aria-expanded", "true");
 	// The list may be stale if an event was missed; refresh it quietly.
 	api("/api/tasks", {}).then((data) => setTasks(data.tasks)).catch(() => {});
+	api("/api/clones", {}).then((data) => setClones(data.clones)).catch(() => {});
 }
 
 function closeSessionMenu() {
@@ -3809,7 +4147,7 @@ $("ctxDelete").onclick = async (event) => {
 	if (task) await removeTask(task);
 };
 $("sessionMenu").addEventListener("click", (event) => {
-	if (sessionUi.confirm && !event.target.closest(".s-del")) {
+	if (sessionUi.confirm && !event.target.closest(".s-del, .s-act")) {
 		sessionUi.confirm = null;
 		renderSessionMenu();
 	}
@@ -4144,7 +4482,7 @@ $("settingsBtn").onclick = async () => {
 	enterSetup();
 };
 $("sendBtn").onclick = send;
-$("stopBtn").onclick = () => api("/api/stop", {}).catch(() => {});
+$("stopBtn").onclick = () => api("/api/stop", { conv: ui.conv }).catch(() => {});
 $("input").addEventListener("input", () => {
 	autosize();
 	syncSend();

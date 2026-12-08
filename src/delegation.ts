@@ -87,6 +87,8 @@ export interface TaskRecord {
 	delivered: boolean;
 	/** Tasks she sent out together as one job share this name; only the last one back is summed up in full. */
 	group?: string;
+	/** The clone of hers that sent it; absent for the main conversation. Its result goes back there while it is open. */
+	conv?: string;
 }
 
 /** A task as the session list shows it. */
@@ -128,8 +130,11 @@ interface Live {
 export interface DelegationDeps {
 	gate: ApprovalGate;
 	emit: (event: DelegationEvent) => void;
-	/** Hands a message to 如心's main session; false when there is none right now, so it is tried again later. */
-	deliver: (text: string, tasks: TaskNote[]) => boolean;
+	/**
+	 * Hands a message to the conversation of hers that sent the task (`conv`, absent for the main one), or to the
+	 * main one when that is gone; false when there is none right now, so it is tried again later.
+	 */
+	deliver: (text: string, tasks: TaskNote[], conv?: string) => boolean;
 }
 
 export class Delegation {
@@ -239,7 +244,7 @@ export class Delegation {
 	}
 
 	/** Starts a task, or puts it in line; returns what 如心's tool call answers. */
-	delegate(agentRef: string, title: string, task: string, group?: string): string {
+	delegate(agentRef: string, title: string, task: string, group?: string, conv?: string): string {
 		const agent = findAgent(agentRef);
 		if (!agent) return `没有叫「${agentRef}」的代理。能用的有：${listAgents().map((item) => item.name).join("、")}。`;
 		const body = task.trim();
@@ -256,6 +261,7 @@ export class Delegation {
 			updatedAt: Date.now(),
 			delivered: false,
 			group: group?.trim() ? group.trim().slice(0, 40) : undefined,
+			conv,
 		};
 		this.file.tasks.push(record);
 		this.save();
@@ -460,7 +466,7 @@ export class Delegation {
 			onError: (error) => console.error(`[serene] agent extension ${error.extensionPath}: ${error.error}`),
 		});
 		record.sessionFile = session.sessionManager.getSessionFile();
-		const view = new Companion(session, emit, connection.contextWindow, () => {}, connection.vision === true);
+		const view = new Companion(`task:${record.id}`, session, emit, connection.contextWindow, () => {}, connection.vision === true);
 		const live: Live = { record, session, view, timedOut: false, tools: 0, warned: false, overBudget: false, unsubscribe: () => {} };
 		live.unsubscribe = session.subscribe((event) => {
 			if (event.type === "agent_settled") setTimeout(() => this.settled(live, event.aborted), 0);
@@ -524,7 +530,7 @@ export class Delegation {
 
 	/** Hands how a task ended to 如心; if her session is not there, mainReady() tries again. */
 	private report(record: TaskRecord): void {
-		if (this.deps.deliver(resultText(record, this.pendingOfGroup(record)), [note(record)])) {
+		if (this.deps.deliver(resultText(record, this.pendingOfGroup(record)), [note(record)], record.conv)) {
 			record.delivered = true;
 			this.save();
 		}
@@ -564,8 +570,11 @@ export class Delegation {
 
 // ---- 如心's side: the tools, and what she reads about her agents ----
 
-/** The extension in 如心's main session: her agents in the system prompt, and the tools to use them. */
-export function delegationExtension(delegation: Delegation): ExtensionFactory {
+/**
+ * The extension in each conversation of hers: her agents in the system prompt, and the tools to use them. `conv` is
+ * the clone it runs in, absent for the main conversation; tasks sent from there report back there.
+ */
+export function delegationExtension(delegation: Delegation, conv?: string): ExtensionFactory {
 	return (pi) => {
 		pi.on("before_agent_start", (event) => ({ systemPrompt: `${event.systemPrompt}\n\n${agentsBlock()}` }));
 
@@ -590,7 +599,7 @@ export function delegationExtension(delegation: Delegation): ExtensionFactory {
 					),
 				}),
 				async execute(_id, params) {
-					return text(delegation.delegate(params.agent, params.title, params.task, params.group));
+					return text(delegation.delegate(params.agent, params.title, params.task, params.group, conv));
 				},
 			}),
 		);
