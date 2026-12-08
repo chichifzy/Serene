@@ -493,6 +493,13 @@
 	/* In the macOS app the header is the title bar: room for the window buttons on the left, the toolbar's height. */
 	html[data-shell="mac"] header { height: 52px; padding: 0 12px 0 96px; gap: 6px; }
 	html[data-shell="mac"] header .who { margin-left: 4px; }
+	/* Our own hover tip in place of the system one: every title="" on the page is turned into data-tip (see tips below). */
+	.tip { position: fixed; left: 0; top: 0; z-index: 40; width: max-content; max-width: min(320px, calc(100vw - 16px)); padding: 5px 9px; border-radius: 7px; background: var(--text); color: #fbfaf7; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; box-shadow: 0 6px 18px rgba(43, 42, 40, .18); opacity: 0; transform: translateY(var(--tip-shift, 3px)); transition: opacity .12s ease, transform .12s ease; }
+	.tip.show { opacity: 1; transform: none; }
+	.tip.below { --tip-shift: -3px; }
+	.tip::after { content: ""; position: absolute; left: var(--tip-arrow, 50%); top: 100%; width: 0; height: 0; margin-left: -5px; border: 5px solid transparent; border-top-color: var(--text); }
+	.tip.below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: var(--text); }
+	@media (prefers-reduced-motion: reduce) { .tip { transition: none; transform: none; } }
 </style>
 </head>
 <body>
@@ -4536,6 +4543,111 @@ document.addEventListener("keydown", (event) => {
 });
 // Shift+Enter keeps its default: a new line.
 onEnter($("input"), send, { allowShift: true });
+
+// ---- hover tips: ours instead of the system's ----
+// Every title="" (in the markup or set later, el.title = …) is moved to data-tip as soon as it appears, so the system
+// tip never shows and the text is ours to draw. An icon-only control keeps an accessible name through aria-label.
+
+const tips = { el: null, target: null, timer: 0, hiddenAt: 0 };
+// Wait before the first tip; moving on to the next control within TIP_WARM_MS shows its tip at once.
+const TIP_DELAY_MS = 450;
+const TIP_WARM_MS = 400;
+const TIP_GAP = 8;
+// A longer text (her thinking, on 完成了思考) is cut here, so the tip never covers the window.
+const TIP_MAX_CHARS = 400;
+
+function adoptTitle(node) {
+	const text = node.getAttribute("title");
+	node.removeAttribute("title");
+	if (text) node.dataset.tip = text;
+	else delete node.dataset.tip;
+	if (text && !node.hasAttribute("aria-label") && !node.textContent.trim()) node.setAttribute("aria-label", text);
+	if (node === tips.target) {
+		if (text) placeTip();
+		else hideTip();
+	}
+}
+
+for (const node of document.querySelectorAll("[title]")) adoptTitle(node);
+new MutationObserver((records) => {
+	for (const record of records) {
+		if (record.type === "attributes") {
+			if (record.target.hasAttribute("title")) adoptTitle(record.target);
+			continue;
+		}
+		for (const node of record.addedNodes) {
+			if (!(node instanceof Element)) continue;
+			if (node.hasAttribute("title")) adoptTitle(node);
+			for (const inner of node.querySelectorAll("[title]")) adoptTitle(inner);
+		}
+	}
+}).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["title"] });
+
+function tipBox() {
+	if (!tips.el) {
+		tips.el = el("div", "tip");
+		tips.el.setAttribute("role", "tooltip");
+		document.body.append(tips.el);
+	}
+	return tips.el;
+}
+
+/** Puts the tip above its control (below when there is no room), centred on it and kept inside the window. */
+function placeTip() {
+	const target = tips.target;
+	if (!target || !target.isConnected || !target.dataset.tip) return hideTip();
+	const box = tipBox();
+	const text = target.dataset.tip;
+	box.textContent = text.length > TIP_MAX_CHARS ? `${text.slice(0, TIP_MAX_CHARS)}…` : text;
+	// Measured at the window's left edge: left where it was last (by the right edge), it would shrink to the room
+	// that is left there and break after a few characters.
+	box.style.left = "0px";
+	box.style.top = "0px";
+	const at = target.getBoundingClientRect();
+	const size = box.getBoundingClientRect();
+	const below = at.top - size.height - TIP_GAP < 4;
+	const centre = at.left + at.width / 2;
+	const left = Math.min(Math.max(4, centre - size.width / 2), innerWidth - size.width - 4);
+	const top = below ? at.bottom + TIP_GAP : at.top - size.height - TIP_GAP;
+	box.classList.toggle("below", below);
+	box.style.left = `${Math.round(left)}px`;
+	box.style.top = `${Math.round(Math.max(4, top))}px`;
+	box.style.setProperty("--tip-arrow", `${Math.round(Math.min(Math.max(10, centre - left), size.width - 10))}px`);
+	box.classList.add("show");
+}
+
+function showTip(target) {
+	clearTimeout(tips.timer);
+	tips.target = target;
+	const warm = tips.el?.classList.contains("show") || performance.now() - tips.hiddenAt < TIP_WARM_MS;
+	if (warm) placeTip();
+	else tips.timer = setTimeout(placeTip, TIP_DELAY_MS);
+}
+
+function hideTip() {
+	clearTimeout(tips.timer);
+	if (tips.el?.classList.contains("show")) {
+		tips.el.classList.remove("show");
+		tips.hiddenAt = performance.now();
+	}
+	tips.target = null;
+}
+
+document.addEventListener("mouseover", (event) => {
+	const target = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
+	if (target === tips.target) return;
+	if (target) showTip(target);
+	else hideTip();
+});
+document.addEventListener("mouseleave", hideTip);
+// A click, a key or a scroll means the tip has done its job, or no longer sits by its control.
+document.addEventListener("mousedown", () => {
+	hideTip();
+	tips.hiddenAt = 0;
+}, true);
+document.addEventListener("keydown", hideTip, true);
+document.addEventListener("scroll", hideTip, true);
+addEventListener("blur", hideTip);
 
 if (!token) {
 	document.body.textContent = "请从终端里打印的链接打开如心。";
