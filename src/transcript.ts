@@ -9,7 +9,8 @@ import type { BashRun } from "./bash.ts";
 
 /** One line of chat history as the page shows it: a message, a 修改记录 card, an action note or a task result. */
 export type ChatLine =
-	| { role: "user"; text: string; attachments?: ShownFocus[]; at?: number }
+	/** `id` is the session entry of the message; the page names it to take the conversation back to before it. */
+	| { role: "user"; text: string; attachments?: ShownFocus[]; at?: number; id?: string }
 	| { role: "serene"; text: string; at?: number }
 	| { role: "changes"; files: FileChange[] }
 	| { role: "action"; action: Action }
@@ -46,7 +47,7 @@ export function linesOf(branch: SessionEntry[], cwd: string): ChatLine[] {
 		if (message.role === "user") {
 			const raw = typeof message.content === "string" ? message.content : joinText(message.content);
 			const { text, attachments } = splitAttachments(raw.replace(REPORT_NOTE, ""));
-			const line: ChatLine = attachments.length ? { role: "user", text, attachments } : { role: "user", text };
+			const line: ChatLine = attachments.length ? { role: "user", text, attachments, id: entry.id } : { role: "user", text, id: entry.id };
 			// Set when the message was sent or queued, which is when the page showed it.
 			if (text || attachments.length) lines.push({ line, at: message.timestamp });
 		} else if (message.role === "assistant") {

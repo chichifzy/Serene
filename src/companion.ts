@@ -19,13 +19,13 @@ import type { ApprovalGate } from "./approval.ts";
 import { type Action, actionOf } from "./actions.ts";
 import { type Ask, askExtension, pendingAsk } from "./ask.ts";
 import { type BashEvents, type BashRun, bashExtension } from "./bash.ts";
-import { TASK_RESULT, type TaskNote } from "./agents.ts";
+import { REPORT_NOTE, TASK_RESULT, type TaskNote } from "./agents.ts";
 import { changesExtension, type FileChange } from "./changes.ts";
 import { type Connection, DATA_DIR, PROVIDER_ID, SESSIONS_DIR } from "./config.ts";
 import { contextTrimExtension, mcpTrimExtension } from "./context-trim.ts";
 import { compactionFor, windowFromError } from "./context-window.ts";
 import { type Delegation, delegationExtension } from "./delegation.ts";
-import { focusExtension, type FocusItem, migrateFocusMessages, withAttachments } from "./focus.ts";
+import { focusExtension, type FocusItem, migrateFocusMessages, type ShownFocus, splitAttachments, withAttachments } from "./focus.ts";
 import { MCP_LOG, loadedMcpConfig, mcpOfferExtension } from "./mcp.ts";
 import { memoryExtension } from "./memory-extension.ts";
 import { personaPrompt } from "./persona.ts";
@@ -55,7 +55,9 @@ export type ChatEvent =
 	/** A bash command of hers started, printed more, or ended: the page shows its card and updates it. */
 	| { type: "bash"; run: BashRun }
 	/** Her reasoning as it streams: the page shows one scrolling line, then "完成了思考" at the end. */
-	| { type: "thinking"; phase: "start" | "delta" | "end"; text?: string };
+	| { type: "thinking"; phase: "start" | "delta" | "end"; text?: string }
+	/** A message of the user's is in the session file now, under `id`: its bubble can take the conversation back. */
+	| { type: "user_entry"; id: string; text: string };
 
 /** What 如心 is doing right now, as one value: the status line shows exactly this. */
 type Activity =
@@ -221,6 +223,28 @@ export class Companion {
 		return this.session.isStreaming;
 	}
 
+	/**
+	 * Whether nothing at all is going on: no run, no compaction or retry, no reload of her tools. Only then can the
+	 * conversation be taken back, because anything still running would write into the file being cut.
+	 */
+	get idle(): boolean {
+		return !this.running && !this.reloading && this.session.isIdle;
+	}
+
+	/**
+	 * Where taking the conversation back to before user message `id` cuts, and what that message said. Undefined when
+	 * `id` is not one of the user's messages in the conversation shown. Trust boundary: `id` comes from the page.
+	 */
+	rewindTarget(id: string): { file: string; text: string; attachments: ShownFocus[] } | undefined {
+		const manager = this.session.sessionManager;
+		const file = manager.getSessionFile();
+		const entry = manager.getBranch().find((item) => item.id === id);
+		if (!file || entry?.type !== "message" || entry.message.role !== "user") return undefined;
+		const content = entry.message.content;
+		const raw = typeof content === "string" ? content : joinText(content);
+		return { file, ...splitAttachments(raw.replace(REPORT_NOTE, "")) };
+	}
+
 	/** The status line for what she is doing right now. */
 	get status(): string {
 		return statusText(this.current);
@@ -345,6 +369,10 @@ export class Companion {
 				this.streamed(event.assistantMessageEvent);
 				return;
 			case "message_end": {
+				if (event.message.role === "user") {
+					this.userStored(event.message);
+					return;
+				}
 				if (event.message.role !== "assistant") return;
 				const text = joinText(event.message.content);
 				// Pi persists this same object right after notifying us, so history() can put the line where the page showed it.
@@ -396,6 +424,25 @@ export class Companion {
 			default:
 				return;
 		}
+	}
+
+	/**
+	 * Pi writes the message to the session file in the same tick, right after telling us, so once this tick is over
+	 * its entry is there; found by the message object itself, which the entry holds.
+	 */
+	private userStored(message: object): void {
+		queueMicrotask(() => {
+			const branch = this.session.sessionManager.getBranch();
+			for (let i = branch.length - 1; i >= 0; i--) {
+				const entry = branch[i];
+				if (entry.type !== "message" || entry.message !== message || entry.message.role !== "user") continue;
+				const content = entry.message.content;
+				const raw = typeof content === "string" ? content : joinText(content);
+				const { text } = splitAttachments(raw.replace(REPORT_NOTE, ""));
+				if (text) this.emit({ type: "user_entry", id: entry.id, text });
+				return;
+			}
+		});
 	}
 
 	/** Text deltas mean she is typing; streaming tool arguments (a whole file for write) mean she is already at that tool. */

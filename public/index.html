@@ -58,6 +58,11 @@
 	.msg-copy svg { width: 14px; height: 14px; display: block; pointer-events: none; }
 	.msg.serene .msg-copy { left: 100%; padding-left: 6px; justify-items: start; }
 	.msg.user .msg-copy { right: 100%; padding-right: 6px; justify-items: end; }
+	/* Beside the copy button of your own bubbles: takes the conversation back to before that message. Its box starts
+	   where the copy button's ends, so the pointer can cross from one to the other. Greyed out while she is busy. */
+	.msg.user .msg-rewind { right: calc(100% + 26px); width: 22px; padding-right: 0; justify-items: center; }
+	body.no-rewind .msg-rewind, .msg-rewind.pending { opacity: 0 !important; pointer-events: none !important; }
+	body.no-rewind .msg:hover .msg-rewind:not(.pending) { opacity: .35 !important; cursor: default; }
 	/* A report card has its time inside, so the button sits outside at the bottom, where the time would be. */
 	.msg.serene.report .msg-copy { bottom: 2px; }
 	.note { align-self: center; font-size: 12px; color: var(--muted); }
@@ -357,6 +362,10 @@
 	.dialog .found.ok { color: var(--accent); }
 	.dialog .found.error { color: var(--danger); }
 	.dialog .actions { display: flex; justify-content: flex-end; gap: 8px; }
+	/* The rewind confirmation: larger words, smaller buttons than the other dialogs. */
+	#rewindDialog h2 { font-size: 17px; }
+	#rewindDialog .sub { margin-top: -4px; font-size: 14px; line-height: 1.6; }
+	#rewindDialog .actions button { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; }
 	.results { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 	.results .row { display: flex; gap: 8px; align-items: baseline; }
 	.results .mark { flex: none; width: 14px; text-align: center; }
@@ -587,6 +596,15 @@
 		<div class="results hidden" id="mcpResults"></div>
 		<div class="found" id="mcpFound"></div>
 		<div class="actions"><button id="mcpCancel">取消</button><button class="primary" id="mcpAdd" disabled>添加</button></div>
+	</div>
+</div>
+
+<div class="overlay hidden" id="rewindDialog">
+	<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="rewindDialogTitle">
+		<h2 id="rewindDialogTitle">回退到这条消息？</h2>
+		<div class="sub" id="rewindDialogSub"></div>
+		<div class="found" id="rewindFound"></div>
+		<div class="actions"><button id="rewindCancel">取消</button><button class="primary" id="rewindGo">确认</button></div>
 	</div>
 </div>
 
@@ -967,6 +985,7 @@ function enterChat() {
 	return switchTo("chat", () => {
 		conceal($("setup"));
 		reveal($("header"), $("chat"), $("footer"));
+		autosize();
 		scrollDown();
 		$("input").focus();
 	});
@@ -1024,7 +1043,12 @@ $("chat").addEventListener("mouseover", (event) => {
 
 /** A bubble you send pops in; lines from the history are just there (the chat fades in as a whole). */
 // `at` is when it was sent; null for an old line saved without a time, which then shows none.
-function addLine(role, text, animate = true, at = Date.now()) {
+/**
+ * One bubble. A message of yours in the main chat also gets the rewind button; `id` is its session entry, known
+ * from the history, or for one just sent, once the server says it is stored (user_entry). Until then it is
+ * "pending" and the button stays hidden.
+ */
+function addLine(role, text, animate = true, at = Date.now(), id = undefined) {
 	const el = document.createElement("div");
 	el.className = "msg " + role + (animate ? entering("pop") : "");
 	el.dataset.text = text;
@@ -1034,6 +1058,7 @@ function addLine(role, text, animate = true, at = Date.now()) {
 	}
 	el.textContent = text;
 	addCopyButton(el);
+	if (role === "user" && ui.view === null) addRewindButton(el, id);
 	chatBox().appendChild(el);
 	scrollDown();
 	return el;
@@ -1285,6 +1310,96 @@ function addCopyButton(bubble) {
 		}, 1500);
 	});
 	bubble.append(button);
+}
+
+const REWIND_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2.3 2.5 5.3l3 3"/><path d="M2.5 5.3h7a4 4 0 0 1 0 8H7"/></svg>';
+
+function addRewindButton(bubble, id) {
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "msg-copy msg-rewind" + (id ? "" : " pending");
+	button.title = "回退到这里";
+	button.setAttribute("aria-label", "回退到这条消息");
+	button.innerHTML = REWIND_ICON;
+	if (id) bubble.dataset.id = id;
+	button.addEventListener("click", (event) => {
+		event.stopPropagation();
+		if (bubble.dataset.id && canRewind()) openRewindDialog(bubble);
+	});
+	bubble.append(button);
+}
+
+/** A sent message is stored now: its bubble, the oldest of yours still waiting with these words, gets its id. */
+function userStored(id, text) {
+	const bubble = [...chatBox().querySelectorAll(".msg.user:not([data-id])")].find((el) => el.dataset.text === text);
+	if (!bubble) return;
+	bubble.dataset.id = id;
+	bubble.querySelector(":scope > .msg-rewind")?.classList.remove("pending");
+}
+
+/** Rewinding waits until she is just 在线: not working, not waiting for a yes, and the page is connected. */
+function canRewind() {
+	return ui.ready && ui.view === null && !ui.busy && !ui.offline && ui.approvals.size === 0 && ui.activity === "在线";
+}
+
+function syncRewind() {
+	document.body.classList.toggle("no-rewind", !canRewind());
+}
+
+const rewindUi = { bubble: null, busy: false };
+
+function openRewindDialog(bubble) {
+	rewindUi.bubble = bubble;
+	const typed = $("input").value.trim() !== "" || ui.attachments.length > 0;
+	$("rewindDialogSub").textContent =
+		"撤回这条消息并删除全部之后的聊天，如心也不会再记得。" +
+		"如心已经记下的事、改过的文件和交给代理的任务不会撤回。" +
+		(typed ? "输入框中的内容将被覆盖，请注意。" : "");
+	$("rewindFound").textContent = "";
+	$("rewindFound").className = "found";
+	$("rewindGo").disabled = false;
+	$("rewindDialog").classList.remove("hidden");
+}
+
+function closeRewindDialog(force = false) {
+	if (rewindUi.busy && force !== true) return;
+	$("rewindDialog").classList.add("hidden");
+	rewindUi.bubble = null;
+}
+
+async function runRewind() {
+	const bubble = rewindUi.bubble;
+	if (!bubble || rewindUi.busy) return;
+	if (!canRewind()) {
+		$("rewindFound").textContent = "如心正在忙，等她停下来再撤销";
+		$("rewindFound").className = "found error";
+		return;
+	}
+	rewindUi.busy = true;
+	$("rewindGo").disabled = true;
+	$("rewindFound").textContent = "正在撤销…";
+	$("rewindFound").className = "found";
+	try {
+		const result = await api("/api/rewind", { id: bubble.dataset.id });
+		closeRewindDialog(true);
+		await loadState();
+		const input = $("input");
+		input.value = result.text ?? "";
+		ui.attachments = result.attachments ?? [];
+		renderAttachments();
+		autosize();
+		saveDraftNow();
+		input.focus();
+		input.setSelectionRange(input.value.length, input.value.length);
+	} catch (error) {
+		$("rewindFound").textContent = error.message;
+		$("rewindFound").className = "found error";
+		$("rewindGo").disabled = false;
+		// The chat may have changed on the server even so; show it as it is.
+		loadState().catch(() => {});
+	} finally {
+		rewindUi.busy = false;
+	}
 }
 
 async function copyCode(text, button) {
@@ -1851,6 +1966,7 @@ function addChanges(files) {
 
 // One place decides the status line: lost connection, then an open approval, then what she is doing.
 function renderStatus() {
+	syncRewind();
 	let text = ui.activity;
 	if (ui.approvals.size > 0) text = "等你点头";
 	if (ui.offline) text = "连不上了，重连中…";
@@ -1859,6 +1975,7 @@ function renderStatus() {
 
 function setBusy(busy) {
 	ui.busy = busy;
+	syncRewind();
 	$("stopBtn").classList.toggle("hidden", !busy);
 	$("composer").classList.toggle("working", busy);
 	if (!busy) finishThinking();
@@ -2060,6 +2177,9 @@ function applyChat(event) {
 		case "thinking":
 			showThinking(event);
 			break;
+		case "user_entry":
+			userStored(event.id, event.text);
+			break;
 	}
 }
 
@@ -2148,6 +2268,7 @@ async function loadState() {
 	for (const request of state.approvals) addApproval(request);
 	renderFocus(state.focus ?? []);
 	showAsk(state.ask ?? null);
+	restoreDraft(state.draft);
 	ui.activity = state.status;
 	setBusy(state.busy);
 	renderStatus();
@@ -2164,7 +2285,7 @@ function renderLines(lines) {
 		else if (line.role === "bash") addBash(line.run, false);
 		else if (line.role === "serene") showReply(line.text, [], false, false, line.at ?? null);
 		else {
-			if (line.text) addLine(line.role, line.text, false, line.at ?? null);
+			if (line.text) addLine(line.role, line.text, false, line.at ?? null, line.id);
 			if (line.attachments?.length) addSentFiles(line.attachments, false);
 		}
 	}
@@ -2348,6 +2469,7 @@ function renderAttachments() {
 		renderAttachments();
 	});
 	syncSend();
+	if (draftLoaded) saveDraftSoon();
 }
 
 /** The files a message carried, as chips under its bubble. */
@@ -2403,6 +2525,7 @@ async function send() {
 	// The files go out with this message and leave the tray.
 	ui.attachments = [];
 	renderAttachments();
+	saveDraftNow();
 	if (text) addLine("user", text);
 	if (attachments.length) addSentFiles(attachments);
 	try {
@@ -2438,6 +2561,7 @@ function showAsk(ask) {
 				// What was typed before the click stays for the next message.
 				if (!input.value) input.value = typed;
 				autosize();
+				saveDraftNow();
 				syncSend();
 			});
 		};
@@ -2448,6 +2572,52 @@ function showAsk(ask) {
 	input.placeholder = ask.options.length ? "点一个，或者直接说" : "回答如心…";
 }
 
+// ---- the draft: what is in the input (and the files waiting to go along) survives closing the app ----
+// Kept by the server in ~/.serene/draft.json; the page's own storage changes with the port of every start.
+
+const DRAFT_SAVE_MS = 400;
+let draftTimer = 0;
+let draftLoaded = false;
+
+function draftBody() {
+	return { text: $("input").value, attachments: ui.attachments.map((item) => item.path) };
+}
+
+function saveDraftNow() {
+	clearTimeout(draftTimer);
+	draftTimer = 0;
+	api("/api/draft", draftBody()).catch(() => {});
+}
+
+function saveDraftSoon() {
+	clearTimeout(draftTimer);
+	draftTimer = setTimeout(saveDraftNow, DRAFT_SAVE_MS);
+}
+
+/** Once per page load, into an input still empty; a reconnect later must not put back what was typed since. */
+function restoreDraft(draft) {
+	if (draftLoaded) return;
+	draftLoaded = true;
+	if (!draft) return;
+	const input = $("input");
+	if (input.value === "" && draft.text) input.value = draft.text;
+	if (ui.attachments.length === 0 && draft.attachments?.length) ui.attachments = draft.attachments;
+	renderAttachments();
+	autosize();
+}
+
+// The window closing or reloading: a save still waiting goes out now.
+window.addEventListener("pagehide", () => {
+	if (!draftTimer) return;
+	clearTimeout(draftTimer);
+	fetch("/api/draft", {
+		method: "POST",
+		keepalive: true,
+		headers: { "content-type": "application/json", "x-serene-token": token },
+		body: JSON.stringify(draftBody()),
+	}).catch(() => {});
+});
+
 /** ↑ only lights up when there is something to send. */
 function syncSend() {
 	const empty = $("input").value.trim() === "" && ui.attachments.length === 0;
@@ -2457,6 +2627,11 @@ function syncSend() {
 
 function autosize() {
 	const input = $("input");
+	// Hidden (the chat not shown yet), it measures 0 and would be fixed that flat; enterChat() sizes it once shown.
+	if (input.offsetParent === null) {
+		input.style.height = "";
+		return;
+	}
 	input.style.height = "auto";
 	input.style.height = Math.min(input.scrollHeight, 140) + "px";
 }
@@ -3440,6 +3615,11 @@ $("partsAll").onclick = () => {
 };
 $("partsCancel").onclick = () => closePartsDialog();
 $("partsGo").onclick = runParts;
+$("rewindCancel").onclick = () => closeRewindDialog();
+$("rewindGo").onclick = runRewind;
+$("rewindDialog").addEventListener("mousedown", (event) => {
+	if (event.target === $("rewindDialog")) closeRewindDialog();
+});
 $("partsDialog").addEventListener("mousedown", (event) => {
 	if (event.target === $("partsDialog")) closePartsDialog();
 });
@@ -3968,6 +4148,7 @@ $("stopBtn").onclick = () => api("/api/stop", {}).catch(() => {});
 $("input").addEventListener("input", () => {
 	autosize();
 	syncSend();
+	saveDraftSoon();
 });
 // Pasting a screenshot into the composer stores it and hangs it in the attach tray, like a picked file.
 $("input").addEventListener("paste", async (event) => {
@@ -4011,6 +4192,7 @@ document.addEventListener("keydown", (event) => {
 	if (!$("skillDialog").classList.contains("hidden")) closeSkillDialog();
 	if (!$("agentDialog").classList.contains("hidden")) closeAgentDialog();
 	if (!$("partsDialog").classList.contains("hidden")) closePartsDialog();
+	if (!$("rewindDialog").classList.contains("hidden")) closeRewindDialog();
 	if (!$("ctxMenu").classList.contains("hidden")) closeCtx();
 	else closeSessionMenu();
 });
