@@ -8,6 +8,8 @@ import {
 	convertToLlm,
 	createAgentSession,
 	serializeConversation,
+	type SessionEntry,
+	sessionEntryToContextMessages,
 	createMcpExtension,
 	createToolSearchExtension,
 	DefaultResourceLoader,
@@ -164,7 +166,7 @@ export async function openCompanion(
 		// Skills come from DATA_DIR, MCP servers from DATA_DIR/mcp.json (mcp.ts); the model sees them, the user never has to.
 		// The changes extension comes right after the gate, so calls the user rejected never reach it.
 		extensionFactories: [
-			gate.extension("如心", undefined, conv),
+			gate.extension("如心", undefined, conv, modelRuntime),
 			bashExtension(bashEvents),
 			remindersExtension(),
 			// Trims her context: old big tool results become placeholders, long MCP results are cut at the tail.
@@ -389,19 +391,36 @@ export class Companion {
 	}
 
 	/**
-	 * The handover of this clone, written by her from the whole conversation as she has it in context: what was
-	 * settled, what was done, what is still open, and what is worth remembering for good. Nothing goes into the
-	 * conversation itself.
+	 * The handover of this clone: what was settled, what was done, what is still open, and what is worth remembering
+	 * for good. Nothing goes into the conversation itself.
+	 *
+	 * A clone forked off another conversation (`fork`) starts with a copy of that conversation up to the fork. That
+	 * part is shown to her as background only, so what the other side already has is not handed over again; and with
+	 * nothing said since the fork there is nothing to hand over, and no model is asked. A blank clone hands over
+	 * from its whole context, as before.
 	 */
-	async handOver(name: string, contextWindow: number): Promise<Handover> {
+	async handOver(name: string, contextWindow: number, fork?: { conv: string; entry: string }): Promise<Handover> {
 		const model = this.session.model;
 		if (!model) throw new Error("没有可用的模型");
-		const messages = this.session.sessionManager.buildSessionContext().messages;
-		let conversation = serializeConversation(convertToLlm(messages));
 		// Within her window, with room for the reply: a Chinese character can take about a token.
 		const limit = Math.max(4000, Math.floor(contextWindow * 0.6));
-		if (conversation.length > limit) conversation = `…（更早的部分省略）\n${conversation.slice(-limit)}`;
-		const reply = await ask(this.session.modelRuntime, model, `${personaPrompt()}\n\n${HANDOVER_PROMPT}`, conversation, undefined, 2000);
+		const split = fork ? splitAtFork(this.session.sessionManager.getBranch(), fork.entry) : undefined;
+		let input: string;
+		let prompt = HANDOVER_PROMPT;
+		if (split) {
+			if (!split.after.some(isSaid)) return { clone: name, ...NO_HANDOVER };
+			const fresh = clipStart(serializeEntries(split.after), limit);
+			const background = clipStart(serializeEntries(split.before), Math.min(FORK_BACKGROUND_LIMIT, Math.max(0, limit - fresh.length)));
+			const where = fork!.conv === MAIN ? "主对话里已经有" : "原来那个对话里已经有";
+			input = [
+				background && `## 分叉之前（${where}，只作背景，不要交接）\n${background}`,
+				`## 分身里新聊的（只交接这一段）\n${fresh}`,
+			].filter(Boolean).join("\n\n");
+			prompt = `${HANDOVER_PROMPT}\n\n${FORK_NOTE}`;
+		} else {
+			input = clipStart(serializeConversation(convertToLlm(this.session.sessionManager.buildSessionContext().messages)), limit);
+		}
+		const reply = await ask(this.session.modelRuntime, model, `${personaPrompt()}\n\n${prompt}`, input, undefined, 2000);
 		return { clone: name, ...parseHandover(reply) };
 	}
 
@@ -595,6 +614,48 @@ const HANDOVER_PROMPT = `## 现在要做的事
 【做过的事】这边帮对方实际做了什么（改了哪些文件、跑了什么、派了什么任务），写结果
 【没做完的】还没做完、还在等的事
 【长期记住】值得写进日记长期记住的一句话（关于对方的事实、偏好、约定）；没有就写「无」`;
+
+const FORK_NOTE = `这个分身是从别的对话的某一条消息分叉出来的。「分叉之前」那段那边的你已经知道，只用来理解背景；只交接「分身里新聊的」那段里新出现的东西。分叉之前就有的结论、做过的事、没做完的事、记过的事，一律不要再写；新聊的部分只是接着推进了它们，就只写新的进展。`;
+
+/** At most this much of the conversation before the fork goes in, as background; what came after comes first. */
+const FORK_BACKGROUND_LIMIT = 6000;
+
+const NO_HANDOVER: Omit<Handover, "clone"> = { conclusions: "", done: "", open: "", remember: "" };
+
+/**
+ * A forked clone's branch cut where the fork was: `entry` is the reply it was forked from, and the tool results
+ * right after it came along with it. Undefined when the entry is not on the branch (then the whole context is used).
+ */
+export function splitAtFork(branch: SessionEntry[], entry: string): { before: SessionEntry[]; after: SessionEntry[] } | undefined {
+	let end = branch.findIndex((item) => item.id === entry);
+	if (end < 0) return undefined;
+	while (end + 1 < branch.length) {
+		const next = branch[end + 1];
+		if (next.type === "message" && next.message.role === "toolResult") end++;
+		else break;
+	}
+	return { before: branch.slice(0, end + 1), after: branch.slice(end + 1) };
+}
+
+/** Whether an entry is something said in the chat: a message of the user's or a reply of hers. */
+function isSaid(entry: SessionEntry): boolean {
+	return entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant");
+}
+
+/**
+ * Entries as the text the model reads. Every entry is still in the file after a compaction, so its summary (and a
+ * branch summary) would only say again what the entries say; those are left out.
+ */
+function serializeEntries(entries: SessionEntry[]): string {
+	const plain = entries.filter((entry) => entry.type !== "compaction" && entry.type !== "branch_summary");
+	return serializeConversation(convertToLlm(plain.flatMap(sessionEntryToContextMessages)));
+}
+
+/** The last `limit` characters, with a mark where the start was cut. */
+function clipStart(text: string, limit: number): string {
+	if (limit <= 0) return "";
+	return text.length > limit ? `…（更早的部分省略）\n${text.slice(-limit)}` : text;
+}
 
 /** The four parts of a handover from her reply; a reply without the marks counts as conclusions. */
 export function parseHandover(reply: string): Omit<Handover, "clone"> {

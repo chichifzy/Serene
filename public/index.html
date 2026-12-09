@@ -246,7 +246,16 @@
 	.tabs button:hover { color: var(--text); }
 	.tabs button.current { background: var(--accent-soft); color: var(--accent); }
 	.trust { gap: 14px; }
-	.trust input[type=range] { padding: 0; border: none; background: none; accent-color: var(--accent); cursor: pointer; }
+	/* Every level uses identical geometry; bypass changes only the colors, never native appearance or height. */
+	.trust input[type=range] { --trust-track: linear-gradient(to right, var(--accent) 0%, var(--accent) var(--trust-fill, 0%), var(--line) var(--trust-fill, 0%), var(--line) 100%); --trust-thumb: var(--accent); appearance: none; -webkit-appearance: none; flex: none; height: 20px; margin: 0; padding: 0; border: none; border-radius: 0; background: none; cursor: pointer; }
+	.trust input[type=range].bypass { --trust-track: #f4b8b8; --trust-thumb: #c95555; }
+	.trust input[type=range]::-webkit-slider-runnable-track { background: var(--trust-track); height: 6px; border-radius: 999px; }
+	.trust input[type=range]::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin-top: -5px; border: none; border-radius: 50%; background: var(--trust-thumb); }
+	.trust input[type=range]::-moz-range-track { background: var(--trust-track); height: 6px; border-radius: 999px; }
+	.trust input[type=range]::-moz-range-progress { background: var(--trust-thumb); height: 6px; border-radius: 999px; }
+	.trust input[type=range].bypass::-moz-range-progress { background: #f4b8b8; }
+	.trust input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--trust-thumb); border: none; }
+	#trustHint { min-height: 40px; }
 	.ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: -8px; padding: 0 2px; }
 	.ticks span.current { color: var(--accent); }
 	.level-name { text-align: center; font-size: 16px; }
@@ -538,8 +547,8 @@
 	</div>
 	<div class="step trust hidden" id="stepTrust">
 		<div class="level-name" id="trustName"></div>
-		<input type="range" id="trustRange" min="0" max="3" step="1" aria-label="信任度">
-		<div class="ticks" id="trustTicks"><span>0</span><span>1</span><span>2</span><span>3</span></div>
+		<input type="range" id="trustRange" min="0" max="2" step="1" aria-label="信任度">
+		<div class="ticks" id="trustTicks"><span>0</span><span>1</span><span>2</span></div>
 		<div class="level-text" id="trustText"></div>
 		<div class="hint" id="trustHint"></div>
 	</div>
@@ -723,7 +732,7 @@ const ui = {
 	configured: false, ready: false, saved: null,
 	/** From /api/check: the endpoint the key was checked against, and its models. */
 	checked: null, chosen: "",
-	trust: 1,
+	trust: 0,
 	/** Folders 如心 keeps in focus, from the server; files waiting for the next message, kept only in this page. */
 	focus: [], attachments: [],
 	/** Where the oldest loaded chat line sits in the full history; 0 once everything is loaded. */
@@ -920,10 +929,9 @@ function renderModels() {
 }
 
 const TRUST_LEVELS = [
-	{ name: "拘谨", text: "只要是你的东西，我都会先问你" },
-	{ name: "小心", text: "我可以随便看你的东西，但动手之前先问你。" },
-	{ name: "放心", text: "我可以修改你的东西，但执行命令还是会征得你的同意。" },
-	{ name: "放手", text: "太棒了，你现在完全信任我！但真正危险的操作我还是会让你确认。" },
+	{ name: "重要操作由我确认", text: "普通操作直接执行，识别出的重要操作由你批准。" },
+	{ name: "重要操作由 AI 确认", text: "重要操作由 AI 审批，审批异常时转为由你确认。" },
+	{ name: "重要操作直接放行", text: "放行全部操作，不再等待审批，请谨慎开启。" },
 ];
 
 function showTrustStep() {
@@ -931,13 +939,15 @@ function showTrustStep() {
 	setTitle("你相信我吗");
 	$("trustRange").value = String(ui.trust);
 	renderTrust(ui.trust);
-	setHint("trustHint", "危险操作在哪一档都会先问你");
+	setHint("trustHint", "重要操作按风险规则识别；调整后下一步操作即生效");
 	reveal($("stepTrust"), $("backBtn"));
 	renderTabs("trust");
 	$("trustRange").focus();
 }
 
 function renderTrust(level) {
+	$("trustRange").classList.toggle("bypass", level === 2);
+	$("trustRange").style.setProperty("--trust-fill", `${level * 50}%`);
 	$("trustName").textContent = TRUST_LEVELS[level].name;
 	$("trustText").textContent = TRUST_LEVELS[level].text;
 	[...$("trustTicks").children].forEach((tick, i) => tick.classList.toggle("current", i === level));
@@ -1944,7 +1954,7 @@ function addNote(text, isError) {
 	const el = document.createElement("div");
 	el.className = "note" + entering("fade") + (isError ? " error" : "");
 	el.textContent = text;
-	$("chat").appendChild(el);
+	chatBox().appendChild(el);
 	scrollDown();
 }
 
@@ -2218,6 +2228,9 @@ function onEvent(event) {
 			return addApproval(event);
 		case "approval_done":
 			return removeApproval(event.id);
+		case "approval_notice":
+			if (event.from ? ui.view === event.from.task : ui.view === null && ui.conv === (event.conv ?? "main")) addNote(event.text, event.error);
+			return;
 		case "tasks":
 			return setTasks(event.tasks);
 		case "clones":
@@ -2419,7 +2432,8 @@ async function loadState() {
 /** Lines from the history, without animation, appended to chatBox(). */
 function renderLines(lines) {
 	for (const line of lines) {
-		if (line.role === "changes") addChanges(line.files);
+		if (line.role === "approval_notice") addNote(line.text, line.error);
+		else if (line.role === "changes") addChanges(line.files);
 		else if (line.role === "task") addTaskNote(line.task, false);
 		else if (line.role === "action") addAction(line.action, false);
 		else if (line.role === "bash") addBash(line.run, false);

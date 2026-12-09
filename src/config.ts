@@ -27,29 +27,32 @@ const CONNECTION_FILE = join(DATA_DIR, "connection.json");
 const MODELS_FILE = join(DATA_DIR, "models.json");
 const PREFERENCES_FILE = join(DATA_DIR, "preferences.json");
 
-/**
- * How much 如心 may do without asking. 0: everything asks, reading too. 1: writing files and commands ask.
- * 2: only commands ask. 3: nothing asks except what risk.ts flags. Risky actions ask at every level.
- */
-export type TrustLevel = 0 | 1 | 2 | 3;
-export const DEFAULT_TRUST: TrustLevel = 1;
+/** Ordinary actions pass. Important actions: 0 user approval, 1 isolated AI review, 2 bypass. */
+export type TrustLevel = 0 | 1 | 2;
+export const DEFAULT_TRUST: TrustLevel = 0;
 
 /** Whether a value from the page or a file is a trust level. */
 export function isTrustLevel(value: unknown): value is TrustLevel {
-	return value === 0 || value === 1 || value === 2 || value === 3;
+	return value === 0 || value === 1 || value === 2;
 }
 
 /** The saved trust level, or the default. Kept apart from the connection, so changing the model keeps it. */
 export function loadTrust(): TrustLevel {
 	if (!existsSync(PREFERENCES_FILE)) return DEFAULT_TRUST;
 	// Trust boundary: a file the user may have edited by hand.
-	const raw = JSON.parse(readFileSync(PREFERENCES_FILE, "utf8")) as { trust?: unknown };
-	return isTrustLevel(raw.trust) ? raw.trust : DEFAULT_TRUST;
+	try {
+		const raw = JSON.parse(readFileSync(PREFERENCES_FILE, "utf8")) as { trust?: unknown; trustVersion?: unknown };
+		if (raw.trustVersion === 2 && isTrustLevel(raw.trust)) return raw.trust;
+	} catch {
+		// Corrupt or legacy preferences must never opt into AI approval or bypass.
+	}
+	saveTrust(DEFAULT_TRUST);
+	return DEFAULT_TRUST;
 }
 
 export function saveTrust(trust: TrustLevel): void {
 	mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-	writePrivate(PREFERENCES_FILE, { trust });
+	writePrivate(PREFERENCES_FILE, { trust, trustVersion: 2 });
 }
 
 /** Reads the saved connection, or undefined before the first setup. */

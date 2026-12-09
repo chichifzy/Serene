@@ -1,8 +1,12 @@
 // Direct test of equip_agent: the tool 如心 uses to adjust agents she put together. It must change tools, skills
 // and the parallel flag, leave what she did not send alone, and refuse presets and the user's own agents.
 // Run: SERENE_HOME=$(mktemp -d) node --experimental-strip-types test/equip-agent.test.ts
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+// Always isolate fixtures, including when invoked by node --test without SERENE_HOME.
+process.env.SERENE_HOME = mkdtempSync(join(tmpdir(), "serene-equip-"));
 
 const { skillToolsExtension } = await import("../src/skill-tools.ts");
 const agents = await import("../src/agents.ts");
