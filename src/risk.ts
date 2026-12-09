@@ -1,4 +1,4 @@
-// Risk rules: shell commands and file paths dangerous enough to ask about at every trust level.
+// Risk rules: important shell commands and file paths routed to user/AI approval, unless explicitly bypassed.
 // A blocklist over parsed commands, not a sandbox: it catches common mistakes, not someone hiding a command on purpose.
 import { homedir, tmpdir, userInfo } from "node:os";
 import { posix } from "node:path";

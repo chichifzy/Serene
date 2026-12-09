@@ -417,7 +417,7 @@ export class Delegation {
 		// The agent's bash behaves like 如心's: a card in its chat, background past the wait limit, a hard timeout.
 		// Results that arrive after the agent settled go nowhere; the 30-minute run limit keeps that window small.
 		const extensionFactories: ExtensionFactory[] = [
-			this.deps.gate.extension(agent.name, { task: record.id, agent: agent.name }),
+			this.deps.gate.extension(agent.name, { task: record.id, agent: agent.name }, "main", runtime),
 			bashExtension({
 				updated: (run) => emit({ type: "bash", run }),
 				delivered: () => {},

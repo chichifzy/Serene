@@ -75,6 +75,7 @@ type ServerEvent =
 	| DelegationEvent
 	| ({ type: "approval" } & ApprovalRequest)
 	| { type: "approval_done"; id: string }
+	| { type: "approval_notice"; text: string; error: boolean; from?: ApprovalRequest["from"]; conv?: string }
 	| { type: "clones"; clones: ReturnType<typeof clonesView> };
 
 const clients = new Set<ServerResponse>();
@@ -83,6 +84,7 @@ const gate = new ApprovalGate(
 	{
 		requested: (request) => broadcast({ type: "approval", ...request }),
 		settled: (id) => broadcast({ type: "approval_done", id }),
+		reviewed: (notice) => broadcast({ type: "approval_notice", ...notice }),
 	},
 	() => trust,
 );
@@ -349,7 +351,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 		}
 		case "/api/trust": {
 			// Trust boundary: request body from the page.
-			if (!isTrustLevel(body.level)) return send(res, 400, { error: "信任度只能是 0 到 3" });
+			if (!isTrustLevel(body.level)) return send(res, 400, { error: "信任度只能是 0 到 2" });
 			trust = body.level;
 			saveTrust(trust);
 			return send(res, 200, { trust });
@@ -682,9 +684,14 @@ async function merge(res: ServerResponse, id: string): Promise<void> {
 	try {
 		const clone = await companionOf(id);
 		if (!clone.idle || gate.waiting(id)) return send(res, 409, { error: "分身还在忙，等她停下来再合并" });
-		const handover = await clone.handOver(record.name, connection?.contextWindow ?? 32_000);
+		const handover = await clone.handOver(record.name, connection?.contextWindow ?? 32_000, record.from);
 		const target = main();
 		if (!target) return send(res, 409, { error: startError ?? "主对话不在，过会儿再合并" });
+		// Forked and not talked to since: the main conversation already has all of it, so nothing goes in.
+		if (!handover.conclusions && !handover.done && !handover.open && !handover.remember) {
+			merging.delete(id);
+			return close(res, id, "merged");
+		}
 		await target.takeHandover(handover);
 		// The diary only after the handover is in: a failure before leaves no note of a merge that did not happen.
 		await clone.rememberHandover(handover).catch((error: unknown) => {
