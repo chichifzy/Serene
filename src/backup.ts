@@ -1,10 +1,12 @@
-// 设置 > 记忆: exports chosen parts of what 如心 keeps (the chat with her, her memory files, her chats with agents)
-// into one zip, and brings chosen parts of such a zip back. What an import would replace is first copied to
+// 设置 > 记忆: exports chosen parts of what 如心 keeps (the chat with her, her clones, her memory files, her chats
+// with agents) into one zip, and brings chosen parts of such a zip back. What an import would replace is first copied to
 // DATA_DIR/backups/<time>, so nothing is lost by importing the wrong thing.
 //
 // The zip holds manifest.json and one folder per part:
 //   chat/sessions/*.jsonl          如心's main session files (SESSIONS_DIR)
-//   chat/sessions/clones/*         her clones: their session files, clones.json, status cards and drafts (CLONES_DIR)
+//   clones/*                       the clones picked: clones.json and cards.json with only them, and their session
+//                                  files, drafts and folders in focus (from CLONES_DIR)
+//   chat/sessions/clones/*         older zips only: every clone went along with the chat; imported as the clones part
 //   memory/*.md                    core.md and the diaries (MEMORY_DIR)
 //   agents/tasks.json              the task list, sessionFile as "sessions/<file>"
 //   agents/sessions/*.jsonl        the tasks' session files
@@ -29,14 +31,15 @@ import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import type { TaskRecord } from "./delegation.ts";
 import { TASK_SESSIONS_DIR, TASKS_FILE } from "./delegation.ts";
-import { CLONES_DIR } from "./clones.ts";
+import { CLONES_DIR, CLONES_FILE, type CloneRecord, type CloneStatus, mergeClones, readClonesFile } from "./clones.ts";
 import { DATA_DIR, SESSIONS_DIR } from "./config.ts";
 import { MEMORY_DIR } from "./memory.ts";
+import { type Card, putCards, readCardsFile } from "./shared.ts";
 import { checkZip } from "./skills.ts";
 
 const run = promisify(execFile);
 
-export const PARTS = ["chat", "memory", "agents"] as const;
+export const PARTS = ["chat", "clones", "memory", "agents"] as const;
 export type Part = (typeof PARTS)[number];
 
 const BACKUPS_DIR = join(DATA_DIR, "backups");
@@ -46,17 +49,31 @@ const FORMAT = 1;
 const LIMITS = { entries: 20_000, unpackedBytes: 2 * 1024 * 1024 * 1024 };
 const SESSION_NAME = /^[\w.-]+\.jsonl$/;
 /** What the clones folder may hold; anything else in a zip is left out. */
-const CLONE_NAME = /^([\w.-]+\.jsonl|clones\.json|cards\.json|[0-9a-f]{12}\.draft\.json)$/;
+const CLONE_NAME = /^([\w.-]+\.jsonl|clones\.json|cards\.json|[0-9a-f]{12}\.(draft|focus)\.json)$/;
+const CARDS_FILE = join(CLONES_DIR, "cards.json");
 const MEMORY_NAME = /^(core|\d{4}-\d{2}-\d{2}-serene)\.md$/;
 
 /** What one part holds, for the option rows of the export and import dialogs. */
 export interface PartSummary {
 	part: Part;
-	/** Messages for chat, files for memory, tasks for agents. */
+	/** Messages for chat, clones for clones, files for memory, tasks for agents. */
 	count: number;
+	/** Each clone, for clones: the dialog lets the user pick them one by one. */
+	clones?: CloneSummary[];
 	/** Diary days, for memory; whether core.md is there. */
 	days?: number;
 	core?: boolean;
+	bytes: number;
+	from?: number;
+	to?: number;
+}
+
+/** One clone as the dialogs list it. */
+export interface CloneSummary {
+	id: string;
+	name: string;
+	status: CloneStatus;
+	messages: number;
 	bytes: number;
 	from?: number;
 	to?: number;
@@ -86,30 +103,58 @@ export function isPart(value: unknown): value is Part {
 
 // ---- What is there ----
 
-/** The three parts as they are on this Mac now. */
+/** The parts as they are on this Mac now. */
 export function localSummary(): PartSummary[] {
-	return [chatSummary(SESSIONS_DIR), memorySummary(MEMORY_DIR), agentsSummary(TASKS_FILE, TASK_SESSIONS_DIR)];
+	return [chatSummary(SESSIONS_DIR), clonesSummary(CLONES_FILE, CLONES_DIR), memorySummary(MEMORY_DIR), agentsSummary(TASKS_FILE, TASK_SESSIONS_DIR)];
 }
 
 function chatSummary(dir: string): PartSummary {
 	const summary: PartSummary = { part: "chat", count: 0, bytes: 0 };
-	for (const file of filesIn(dir, SESSION_NAME)) {
-		summary.bytes += statSync(file).size;
-		for (const line of readFileSync(file, "utf8").split("\n")) {
-			if (!line.includes('"type":"message"')) continue;
-			let entry: { type?: unknown; timestamp?: unknown; message?: { role?: unknown } };
-			try {
-				entry = JSON.parse(line);
-			} catch {
-				continue;
-			}
-			const role = entry.message?.role;
-			if (entry.type !== "message" || (role !== "user" && role !== "assistant")) continue;
-			summary.count++;
-			widen(summary, typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN);
-		}
+	for (const file of filesIn(dir, SESSION_NAME)) countSession(file, summary);
+	return summary;
+}
+
+/** Every clone still in the list (deleted ones are not): open, merged and dropped alike. */
+function clonesSummary(listFile: string, dir: string): PartSummary {
+	const summary: PartSummary = { part: "clones", count: 0, bytes: 0, clones: [] };
+	for (const record of sortedClones(listFile)) {
+		const one: CloneSummary = { id: record.id, name: record.name, status: record.status, messages: 0, bytes: 0 };
+		const file = join(dir, basename(record.file));
+		const counted = { count: 0, bytes: 0 } as { count: number; bytes: number; from?: number; to?: number };
+		if (SESSION_NAME.test(basename(file)) && existsSync(file)) countSession(file, counted);
+		one.messages = counted.count;
+		one.bytes = counted.bytes;
+		one.from = counted.from ?? record.createdAt;
+		one.to = counted.to ?? record.updatedAt;
+		summary.clones!.push(one);
+		summary.count++;
+		summary.bytes += one.bytes;
+		widen(summary, one.from);
+		widen(summary, one.to);
 	}
 	return summary;
+}
+
+function sortedClones(listFile: string): CloneRecord[] {
+	return readClonesFile(listFile).clones.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Adds a session file's size, its user and 如心 messages, and their time span to `into`. */
+function countSession(file: string, into: { count: number; bytes: number; from?: number; to?: number }): void {
+	into.bytes += statSync(file).size;
+	for (const line of readFileSync(file, "utf8").split("\n")) {
+		if (!line.includes('"type":"message"')) continue;
+		let entry: { type?: unknown; timestamp?: unknown; message?: { role?: unknown } };
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		const role = entry.message?.role;
+		if (entry.type !== "message" || (role !== "user" && role !== "assistant")) continue;
+		into.count++;
+		widen(into, typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN);
+	}
 }
 
 function memorySummary(dir: string): PartSummary {
@@ -140,7 +185,7 @@ function agentsSummary(tasksFile: string, sessionsDir: string): PartSummary {
 	return summary;
 }
 
-function widen(summary: PartSummary, at: number): void {
+function widen(summary: { from?: number; to?: number }, at: number): void {
 	if (!Number.isFinite(at) || at <= 0) return;
 	summary.from = summary.from === undefined ? at : Math.min(summary.from, at);
 	summary.to = summary.to === undefined ? at : Math.max(summary.to, at);
@@ -148,15 +193,18 @@ function widen(summary: PartSummary, at: number): void {
 
 // ---- Export ----
 
-/** Writes the chosen parts into a zip at `target`; returns what went in. */
-export async function exportTo(target: string, parts: Part[]): Promise<PartSummary[]> {
+/**
+ * Writes the chosen parts into a zip at `target`; returns what went in. `cloneIds` names the clones to take along
+ * with the clones part; undefined takes every one.
+ */
+export async function exportTo(target: string, parts: Part[], cloneIds?: string[]): Promise<PartSummary[]> {
 	if (parts.length === 0) throw new Error("至少选一项");
+	const clones = parts.includes("clones") ? pickClones(sortedClones(CLONES_FILE), cloneIds) : [];
+	if (parts.includes("clones") && clones.length === 0) throw new Error("至少选一个分身");
 	const scratch = mkdtempSync(join(tmpdir(), "serene-export-"));
 	try {
-		if (parts.includes("chat")) {
-			copyMatching(SESSIONS_DIR, join(scratch, "chat", "sessions"), SESSION_NAME);
-			if (existsSync(CLONES_DIR)) copyMatching(CLONES_DIR, join(scratch, "chat", "sessions", "clones"), CLONE_NAME);
-		}
+		if (parts.includes("chat")) copyMatching(SESSIONS_DIR, join(scratch, "chat", "sessions"), SESSION_NAME);
+		if (clones.length) exportClones(clones, join(scratch, "clones"));
 		if (parts.includes("memory")) copyMatching(MEMORY_DIR, join(scratch, "memory"), MEMORY_NAME);
 		if (parts.includes("agents")) {
 			const out = join(scratch, "agents");
@@ -183,6 +231,38 @@ export async function exportTo(target: string, parts: Part[]): Promise<PartSumma
 	}
 }
 
+/** The clones `ids` names, in list order; undefined means all of them. */
+function pickClones(records: CloneRecord[], ids?: string[]): CloneRecord[] {
+	if (ids === undefined) return records;
+	const wanted = new Set(ids);
+	return records.filter((record) => wanted.has(record.id));
+}
+
+/** The picked clones' files, and clones.json and cards.json holding only them. */
+function exportClones(clones: CloneRecord[], out: string): void {
+	mkdirSync(out, { recursive: true });
+	for (const record of clones) {
+		for (const name of cloneFiles(record)) {
+			const file = join(CLONES_DIR, name);
+			if (existsSync(file)) copyKeepingTime(file, join(out, name));
+		}
+	}
+	const records = clones.map((record) => ({ ...record, file: basename(record.file) }));
+	writeFileSync(join(out, "clones.json"), `${JSON.stringify({ next: 1, clones: records }, null, 2)}\n`);
+	const all = readCardsFile(CARDS_FILE);
+	const cards: Record<string, Card> = {};
+	for (const record of clones) if (all[record.id]) cards[record.id] = all[record.id];
+	writeFileSync(join(out, "cards.json"), `${JSON.stringify(cards, null, 1)}\n`);
+}
+
+/** The names of a clone's files in CLONES_DIR: its session, draft and folders in focus. */
+function cloneFiles(record: CloneRecord): string[] {
+	const names = [`${record.id}.draft.json`, `${record.id}.focus.json`];
+	const session = basename(record.file);
+	if (SESSION_NAME.test(session)) names.unshift(session);
+	return names;
+}
+
 function copyMatching(from: string, to: string, name: RegExp): void {
 	mkdirSync(to, { recursive: true });
 	for (const file of filesIn(from, name)) copyKeepingTime(file, join(to, basename(file)));
@@ -206,6 +286,16 @@ export async function stage(zipPath: string): Promise<Omit<Staged, "dir">> {
 	try {
 		await run("unzip", ["-qq", "-o", zipPath, "-d", dir, "-x", "__MACOSX/*"]);
 		const manifest = readManifest(join(dir, "manifest.json"));
+		// An older zip kept every clone inside the chat part; read it as a clones part of its own.
+		const old = join(dir, "chat", "sessions", "clones");
+		if (existsSync(old)) {
+			if (!existsSync(join(dir, "clones")) && manifest.parts.includes("chat")) {
+				renameSync(old, join(dir, "clones"));
+				manifest.parts.push("clones");
+			} else {
+				rmSync(old, { recursive: true, force: true });
+			}
+		}
 		const parts = summarize(dir).filter((summary) => manifest.parts.includes(summary.part));
 		staged = { id: randomBytes(8).toString("hex"), dir, name: basename(zipPath), exportedAt: manifest.exportedAt, parts };
 		const { dir: _dir, ...view } = staged;
@@ -232,6 +322,14 @@ export interface ImportHooks {
 	importTasks: (records: TaskRecord[]) => void;
 }
 
+/** The clones of the staged zip the import would bring in: `ids` of them, or all of them when undefined. */
+export function stagedClones(id: string, ids?: string[]): string[] {
+	if (!staged || staged.id !== id) return [];
+	const all = staged.parts.find((summary) => summary.part === "clones")?.clones ?? [];
+	const wanted = ids === undefined ? undefined : new Set(ids);
+	return all.filter((clone) => !wanted || wanted.has(clone.id)).map((clone) => clone.id);
+}
+
 export interface ImportResult {
 	imported: Partial<Record<Part, number>>;
 	/** Tasks left alone because they are still at work here. */
@@ -242,9 +340,10 @@ export interface ImportResult {
 
 /**
  * Imports the chosen parts of the staged zip. Chat replaces the current conversation (the caller has closed it);
- * memory files and tasks of the same name or id are replaced, the others kept.
+ * clones, memory files and tasks of the same id or name are replaced, the others kept. `cloneIds` names the clones
+ * of the zip to bring in; undefined brings every one.
  */
-export function importStaged(id: string, parts: Part[], hooks: ImportHooks): ImportResult {
+export function importStaged(id: string, parts: Part[], hooks: ImportHooks, cloneIds?: string[]): ImportResult {
 	if (!staged || staged.id !== id) throw new Error("这个压缩包已经过期了，重新选一次吧");
 	const available = new Set(staged.parts.map((summary) => summary.part));
 	const chosen = parts.filter((part) => available.has(part));
@@ -262,16 +361,39 @@ export function importStaged(id: string, parts: Part[], hooks: ImportHooks): Imp
 
 	if (chosen.includes("chat")) {
 		const files = filesIn(join(dir, "chat", "sessions"), SESSION_NAME);
-		keep(SESSIONS_DIR, "sessions");
-		// Moved aside as a whole: the conversation that opens next is the newest file, and that has to be the import.
-		rmSync(SESSIONS_DIR, { recursive: true, force: true });
+		const current = filesIn(SESSIONS_DIR, SESSION_NAME);
+		for (const file of current) keep(file, `sessions/${basename(file)}`);
+		// Every main session file goes: the conversation that opens next is the newest file, and that has to be the
+		// import. The clones folder under it stays; clones are a part of their own.
+		for (const file of current) rmSync(file, { force: true });
 		mkdirSync(SESSIONS_DIR, { recursive: true });
 		for (const file of files) moveKeepingTime(file, join(SESSIONS_DIR, basename(file)));
-		// The clones go with the conversation they split off from; an older zip without them leaves none.
-		const clones = filesIn(join(dir, "chat", "sessions", "clones"), CLONE_NAME);
-		if (clones.length) mkdirSync(CLONES_DIR, { recursive: true });
-		for (const file of clones) moveKeepingTime(file, join(CLONES_DIR, basename(file)));
 		result.imported.chat = files.length;
+	}
+
+	if (chosen.includes("clones")) {
+		const from = join(dir, "clones");
+		const wanted = new Set(stagedClones(id, cloneIds));
+		const records = readClonesFile(join(from, "clones.json")).clones.filter((record) => wanted.has(record.id));
+		if (records.length) {
+			keep(CLONES_FILE, "sessions/clones/clones.json");
+			keep(CARDS_FILE, "sessions/clones/cards.json");
+			mkdirSync(CLONES_DIR, { recursive: true });
+			for (const record of records) {
+				for (const name of cloneFiles(record)) {
+					const target = join(CLONES_DIR, name);
+					keep(target, `sessions/clones/${name}`);
+					// A clone of the same id here is replaced as a whole: its files the zip lacks go too.
+					rmSync(target, { force: true });
+					const file = join(from, name);
+					if (CLONE_NAME.test(name) && existsSync(file)) moveKeepingTime(file, target);
+				}
+			}
+			mergeClones(records);
+			const cards = readCardsFile(join(from, "cards.json"));
+			putCards(Object.fromEntries(records.flatMap((record) => (cards[record.id] ? [[record.id, cards[record.id]]] : []))));
+		}
+		result.imported.clones = records.length;
 	}
 
 	if (chosen.includes("memory")) {
@@ -322,6 +444,7 @@ export function importStaged(id: string, parts: Part[], hooks: ImportHooks): Imp
 function summarize(root: string): PartSummary[] {
 	const summaries: PartSummary[] = [];
 	if (existsSync(join(root, "chat"))) summaries.push(chatSummary(join(root, "chat", "sessions")));
+	if (existsSync(join(root, "clones"))) summaries.push(clonesSummary(join(root, "clones", "clones.json"), join(root, "clones")));
 	if (existsSync(join(root, "memory"))) summaries.push(memorySummary(join(root, "memory")));
 	if (existsSync(join(root, "agents"))) summaries.push(agentsSummary(join(root, "agents", "tasks.json"), join(root, "agents", "sessions")));
 	return summaries;

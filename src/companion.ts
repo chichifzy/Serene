@@ -25,6 +25,7 @@ import { type Ask, askExtension, pendingAsk } from "./ask.ts";
 import { type BashEvents, type BashRun, bashExtension } from "./bash.ts";
 import { REPORT_NOTE, TASK_RESULT, type TaskNote } from "./agents.ts";
 import { changesExtension, type FileChange } from "./changes.ts";
+import { type EditProgress, LiveEdits } from "./live-edit.ts";
 import { CLONES_DIR, MAIN } from "./clones.ts";
 import { type Connection, DATA_DIR, PROVIDER_ID, SESSIONS_DIR } from "./config.ts";
 import { contextTrimExtension, mcpTrimExtension } from "./context-trim.ts";
@@ -52,7 +53,9 @@ export type ChatEvent =
 	| { type: "error"; text: string }
 	| { type: "changes"; files: FileChange[] }
 	/** A tool call of hers that went through, as one line: "如心 读取了 notes.md". */
-	| { type: "action"; action: Action }
+	| { type: "action"; action: Action; call?: string }
+	/** A write or edit of hers being written right now: "如心 正在修改 notes.md +20 -13", replaced by its action line. */
+	| { type: "edit_progress"; progress: EditProgress }
 	/** 如心 was asked for something no tool of hers does: the page shows the button that adds one. */
 	| { type: "mcp_offer"; what: string }
 	/** 如心 asked something and waits: the page shows the answers as buttons and makes the input glow. */
@@ -184,7 +187,7 @@ export async function openCompanion(
 				wantsCard: (c) => router.shared.wantsCard(c),
 				cardChanged: (c, card) => router.shared.cardChanged(c, card),
 			}, WORK_DIR),
-			focusExtension(),
+			focusExtension(conv),
 			delegationExtension(delegation, conv === MAIN ? undefined : conv),
 			createToolSearchExtension(),
 			mcpOfferExtension((what) => emit({ type: "mcp_offer", what })),
@@ -200,7 +203,7 @@ export async function openCompanion(
 	await resourceLoader.reload();
 
 	// Before the session builds 如心's context from it, so folders picked the old way leave it at once.
-	migrateFocusMessages(sessionManager);
+	migrateFocusMessages(conv, sessionManager);
 	const { session } = await createAgentSession({
 		cwd: WORK_DIR,
 		agentDir: DATA_DIR,
@@ -236,6 +239,8 @@ export class Companion {
 	private running = false;
 	/** Tools between tool_execution_start and _end, in start order; the newest one names the activity. */
 	private readonly tools = new Map<string, { name: string; args: unknown }>();
+	/** Live +/- counts of the write and edit calls being written or run. */
+	private readonly liveEdits: LiveEdits;
 	/** When the reply being streamed first showed text on the page; that is where its line sits in the chat. */
 	private firstTextAt: number | undefined;
 	/** mcp.json changed and the session has not loaded it yet. */
@@ -258,6 +263,7 @@ export class Companion {
 		this.emit = emit;
 		this.contextWindow = contextWindow;
 		this.learnedWindow = learnedWindow;
+		this.liveEdits = new LiveEdits(WORK_DIR, (progress) => emit({ type: "edit_progress", progress }));
 		this.unsubscribe = session.subscribe((event) => this.forward(event));
 	}
 
@@ -466,6 +472,7 @@ export class Companion {
 			case "agent_settled":
 				this.running = false;
 				this.tools.clear();
+				this.liveEdits.clear();
 				this.set({ kind: "idle" });
 				this.emit({ type: "busy", busy: false });
 				if (this.learned !== undefined) this.learnedWindow(this.learned);
@@ -504,6 +511,7 @@ export class Companion {
 			// Pi emits this before the approval gate runs; while a request is open the status says so instead.
 			case "tool_execution_start":
 				this.tools.set(event.toolCallId, { name: event.toolName, args: event.args });
+				this.liveEdits.update(event.toolCallId, event.toolName, event.args);
 				this.set({ kind: "tool", label: toolLabel(event.toolName) });
 				return;
 		case "tool_execution_end": {
@@ -513,8 +521,9 @@ export class Companion {
 			const action = call ? actionOf(call.name, call.args, WORK_DIR) : undefined;
 			if (action && call) {
 				if (event.isError && call.name === "bash") action.failed = true;
-				this.emit({ type: "action", action });
+				this.emit({ type: "action", action, call: event.toolCallId });
 			}
+			this.liveEdits.end(event.toolCallId, !event.isError);
 			const still = [...this.tools.values()].at(-1);
 			this.set(still === undefined ? { kind: "thinking" } : { kind: "tool", label: toolLabel(still.name) });
 			return;
@@ -588,7 +597,10 @@ export class Companion {
 			case "toolcall_delta": {
 				const part = update.partial.content[update.contentIndex];
 				// The name can arrive after the first chunk; until then she is still thinking.
-				if (part?.type === "toolCall" && part.name) this.set({ kind: "tool", label: toolLabel(part.name) });
+				if (part?.type === "toolCall" && part.name) {
+					this.set({ kind: "tool", label: toolLabel(part.name) });
+					if (part.id) this.liveEdits.update(part.id, part.name, part.arguments);
+				}
 				return;
 			}
 			default:

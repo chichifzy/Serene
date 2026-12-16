@@ -1,11 +1,12 @@
-// What the + button picks. Folders stay in focus until the user removes them: they live in focus.json and go into
-// the system prompt of every run, so removing one really takes it out of 如心's context. Files are attachments of
+// What the + button picks. Folders stay in focus until the user removes them: each conversation keeps its own list
+// (focusFileOf) and it goes into the system prompt of each of its runs, so removing one really takes it out of 如心's context. Files are attachments of
 // one message: their paths travel in that message's text, after a marker the chat strips again.
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { focusFileOf } from "./clones.ts";
 import { DATA_DIR } from "./config.ts";
 
 export type FocusKind = "folder" | "file";
@@ -101,47 +102,64 @@ function sniffImage(buffer: Buffer): string | undefined {
 }
 
 // ---- Folders in focus ----
+// Each conversation has its own: the main one in focus.json, a clone next to its session (focusFileOf).
 
-let focused: FocusItem[] | undefined;
+const focused = new Map<string, FocusItem[]>();
 
-/** The folders in focus that still exist. */
-export function focusedFolders(): FocusItem[] {
-	if (focused === undefined) {
+/** The folders in focus of conversation `conv` that still exist. */
+export function focusedFolders(conv: string): FocusItem[] {
+	let folders = focused.get(conv);
+	if (folders === undefined) {
+		const file = focusFileOf(conv);
 		let raw: unknown = [];
 		try {
 			// Trust boundary: a file the user may have edited by hand.
-			if (existsSync(FOCUS_FILE)) raw = JSON.parse(readFileSync(FOCUS_FILE, "utf8"));
+			if (existsSync(file)) raw = JSON.parse(readFileSync(file, "utf8"));
 		} catch {
 			raw = [];
 		}
-		focused = focusItems(raw).filter((item) => item.kind === "folder");
+		folders = focusItems(raw).filter((item) => item.kind === "folder");
+		focused.set(conv, folders);
 	}
-	return focused;
+	return folders;
 }
 
-function saveFolders(next: FocusItem[]): FocusItem[] {
-	focused = next.slice(0, MAX_ITEMS);
-	mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-	writeFileSync(FOCUS_FILE, `${JSON.stringify(focused.map((item) => item.path), null, "\t")}\n`, { mode: 0o600 });
-	chmodSync(FOCUS_FILE, 0o600);
-	return focused;
+function saveFolders(conv: string, next: FocusItem[]): FocusItem[] {
+	const folders = next.slice(0, MAX_ITEMS);
+	const file = focusFileOf(conv);
+	mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+	writeFileSync(file, `${JSON.stringify(folders.map((item) => item.path), null, "\t")}\n`, { mode: 0o600 });
+	chmodSync(file, 0o600);
+	focused.set(conv, folders);
+	return folders;
 }
 
-export function addFolders(items: FocusItem[]): FocusItem[] {
-	const current = focusedFolders();
+export function addFolders(conv: string, items: FocusItem[]): FocusItem[] {
+	const current = focusedFolders(conv);
 	const added = items.filter((item) => item.kind === "folder" && !current.some((old) => old.path === item.path));
-	return saveFolders([...current, ...added]);
+	return saveFolders(conv, [...current, ...added]);
 }
 
-export function removeFolder(path: string): FocusItem[] {
-	return saveFolders(focusedFolders().filter((item) => item.path !== path));
+export function removeFolder(conv: string, path: string): FocusItem[] {
+	return saveFolders(conv, focusedFolders(conv).filter((item) => item.path !== path));
+}
+
+/** A clone split off from `from` starts with the folders `from` has in focus; a blank one starts with none. */
+export function copyFolders(from: string, to: string): void {
+	const folders = focusedFolders(from);
+	if (folders.length) saveFolders(to, folders);
+}
+
+/** A clone that is gone leaves no folders behind in the cache (its file goes with removeClone). */
+export function forgetFolders(conv: string): void {
+	focused.delete(conv);
 }
 
 /** Puts the folders in focus at the end of the system prompt of each run; with none, the prompt is left alone. */
-export function focusExtension(): ExtensionFactory {
+export function focusExtension(conv: string): ExtensionFactory {
 	return (pi) => {
 		pi.on("before_agent_start", (event) => {
-			const folders = focusedFolders();
+			const folders = focusedFolders(conv);
 			if (folders.length === 0) return undefined;
 			const block = [
 				"## 对方正在关注的文件夹",
@@ -157,7 +175,7 @@ export function focusExtension(): ExtensionFactory {
  * Folders picked before focus.json existed were told to 如心 as hidden "serene-focus" messages in the session. They
  * move to the list, where they can be removed, and the messages leave her context (the session file keeps them).
  */
-export function migrateFocusMessages(sessionManager: SessionManager): void {
+export function migrateFocusMessages(conv: string, sessionManager: SessionManager): void {
 	const branch = sessionManager.getBranch();
 	const edited = new Set(branch.flatMap((entry) => (entry.type === "context_edit" ? [entry.targetId] : [])));
 	const paths: string[] = [];
@@ -167,7 +185,7 @@ export function migrateFocusMessages(sessionManager: SessionManager): void {
 		for (const item of items) if (typeof item.path === "string") paths.push(item.path);
 		sessionManager.appendContextEdit(entry.id, null);
 	}
-	if (paths.length) addFolders(focusItems(paths));
+	if (paths.length) addFolders(conv, focusItems(paths));
 }
 
 // ---- Attachments of one message ----

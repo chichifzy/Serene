@@ -7,6 +7,7 @@ import { CHANGES_ENTRY, type FileChange } from "./changes.ts";
 import { type ShownFocus, splitAttachments } from "./focus.ts";
 import type { BashRun } from "./bash.ts";
 
+import type { ApprovalNotice } from "./approval.ts";
 const AI_APPROVAL_ENTRY = "serene-ai-approval";
 
 /** The custom message a clone's handover goes into the main conversation as; its details are a Handover. */
@@ -28,7 +29,7 @@ export type ChatLine =
 	/** `id` is the session entry of the reply; the page names it to split a clone off right after it. */
 	| { role: "serene"; text: string; at?: number; id?: string }
 	| { role: "merge"; handover: Handover; at?: number }
-	| { role: "approval_notice"; text: string; error: boolean }
+	| ({ role: "approval_notice" } & ApprovalNotice)
 	| { role: "changes"; files: FileChange[] }
 	| { role: "action"; action: Action }
 	| { role: "task"; task: TaskNote }
@@ -48,7 +49,7 @@ export function linesOf(branch: SessionEntry[], cwd: string): ChatLine[] {
 	const calls = new Map<string, { name: string; args: unknown }>();
 	for (const entry of branch) {
 		if (entry.type === "custom" && entry.customType === AI_APPROVAL_ENTRY) {
-			const data = entry.data as { text: string; error: boolean };
+			const data = entry.data as ApprovalNotice;
 			lines.push({ line: { role: "approval_notice", ...data }, at: Date.parse(entry.timestamp) });
 			continue;
 		}

@@ -19,6 +19,7 @@ export function skillToolsExtension(reload: () => void): ExtensionFactory {
 				description: `把一套流程化的做法写成你自己的技能。对方要你记住"以后每次这样做"、"按这个流程来"，或者教了你一套有好几步的固定做法时用。
 - 详细步骤写进技能；记忆里只记一句摘要，比如"写周报按 weekly-report 技能来"，不要把整套流程写进记忆。
 - 技能和代理不一样：技能是做事的步骤说明，代理是帮你干活的助手。别把流程写成代理。
+- 创建技能必须用本工具，不要通过 write、edit 或 bash 直接写 SKILL.md；本工具负责元信息校验和所有会话的重新加载。辅助脚本、参考资料可另行写入返回的技能目录。
 - 写之前先看「技能」列表里有没有管这件事的，有就用 update_skill 改，别重复写。
 - 写好后下一轮起它会出现在你的技能列表里；现在就要照着做，可以直接 read 返回的路径。`,
 				parameters: Type.Object({

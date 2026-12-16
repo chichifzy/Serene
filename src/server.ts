@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { ApprovalGate, type ApprovalRequest } from "./approval.ts";
+import { ApprovalGate, type ApprovalRequest, type ApprovalNotice } from "./approval.ts";
 import { resolveToolPath } from "./changes.ts";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { type ChatEvent, type ChatLine, type Companion, openCompanion, routeThrough, sessionFor } from "./companion.ts";
@@ -26,7 +26,7 @@ import {
 } from "./config.ts";
 import { plausible, resolveWindow } from "./context-window.ts";
 import { checkEndpoint, type Problem, probeModel, probeVision } from "./discovery.ts";
-import { addFolders, chooseSaveTarget, chooseWithDialog, choosePaths, focusedFolders, focusItems, removeFolder, savePastedImage, shown } from "./focus.ts";
+import { addFolders, chooseSaveTarget, chooseWithDialog, choosePaths, copyFolders, focusedFolders, focusItems, forgetFolders, removeFolder, savePastedImage, shown } from "./focus.ts";
 import { createSkill, installZip, listSkills, readSkill, removeSkill, updateSkill } from "./skills.ts";
 import { bindable, checkBinding, listAgents, OPTIONAL_TOOLS, removeAgent, saveAgent } from "./agents.ts";
 import { Delegation, type DelegationEvent } from "./delegation.ts";
@@ -40,7 +40,7 @@ import {
 	setServerEnabled,
 	setToolEnabled,
 } from "./mcp.ts";
-import { discardStaged, exportTo, importStaged, isPart, localSummary, type Part, stage } from "./backup.ts";
+import { discardStaged, exportTo, importStaged, isPart, localSummary, type Part, stage, stagedClones } from "./backup.ts";
 import { killRunning } from "./bash.ts";
 import { loadDraft, saveDraft } from "./draft.ts";
 import { cutFrom } from "./rewind.ts";
@@ -75,7 +75,7 @@ type ServerEvent =
 	| DelegationEvent
 	| ({ type: "approval" } & ApprovalRequest)
 	| { type: "approval_done"; id: string }
-	| { type: "approval_notice"; text: string; error: boolean; from?: ApprovalRequest["from"]; conv?: string }
+	| ({ type: "approval_notice"; from?: ApprovalRequest["from"]; conv?: string } & ApprovalNotice)
 	| { type: "clones"; clones: ReturnType<typeof clonesView> };
 
 const clients = new Set<ServerResponse>();
@@ -143,12 +143,12 @@ routeThrough({
 			}
 			return list;
 		},
-		// By name ("主对话", a clone's name, or 分身 N), by its number alone, or by id.
+		// By name ("主对话", a clone's name, or 分身 N), by N alone while a clone is still named 分身 N, or by id.
 		linesOf: (ref) => {
 			const key = ref.replace(/[「」"']/g, "").trim();
 			if (key === "主对话" || key === MAIN || key === "如心 & 我") return { name: "主对话", lines: historyOf(MAIN) };
 			const record = listClones().find(
-				(item) => item.id === key || item.name === key || `分身 ${item.number}` === key.replace(/^分身\s*/, "分身 ") || String(item.number) === key,
+				(item) => item.id === key || item.name === key || item.name === `分身 ${key.replace(/^分身\s*/, "")}`,
 			);
 			return record ? { name: record.name, lines: historyOf(record.id) } : undefined;
 		},
@@ -324,17 +324,23 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 			if (!record) return send(res, 404, { error: "这个分身已经不在了" });
 			if (record.status === "open") return send(res, 409, { error: "分身还没结束，先合并或丢掉再删" });
 			removeClone(id);
+			forgetFolders(id);
 			broadcastClones();
 			return send(res, 200, { clones: clonesView() });
 		}
 		case "/api/focus": {
-			// Folders stay in focus; anything else picked here is not a folder and is ignored.
+			// Folders stay in focus of the conversation they were picked in; anything else picked here is ignored.
+			const conv = convOf(body.conv);
+			if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
 			const items = focusItems(body.paths);
 			if (items.length === 0) return send(res, 400, { error: "选的文件夹找不到了" });
-			return send(res, 200, { folders: shown(addFolders(items)) });
+			return send(res, 200, { folders: shown(addFolders(conv, items)) });
 		}
-		case "/api/unfocus":
-			return send(res, 200, { folders: shown(removeFolder(stringField(body, "path"))) });
+		case "/api/unfocus": {
+			const conv = convOf(body.conv);
+			if (conv === undefined) return send(res, 404, { error: "这个分身已经不在了" });
+			return send(res, 200, { folders: shown(removeFolder(conv, stringField(body, "path"))) });
+		}
 		case "/api/paste": {
 			// A screenshot pasted into the composer: stored under ~/.serene/pasted, then it is just an attachment.
 			const item = safeSkill(() => savePastedImage(body.image));
@@ -438,7 +444,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 			const target = await chooseSaveTarget("把如心的记录存到哪里", `如心备份-${dayStamp()}.zip`);
 			if (!target) return send(res, 200, { cancelled: true });
 			const path = target.toLowerCase().endsWith(".zip") ? target : `${target}.zip`;
-			const exported = await exportTo(path, parts);
+			const exported = await exportTo(path, parts, cloneIdsOf(body));
 			return send(res, 200, { path, parts: exported });
 		}
 		case "/api/backup/pick": {
@@ -454,7 +460,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 			discardStaged();
 			return send(res, 200, {});
 		case "/api/backup/import":
-			return importBackup(res, stringField(body, "id"), partsOf(body));
+			return importBackup(res, stringField(body, "id"), partsOf(body), cloneIdsOf(body));
 		case "/api/tasks":
 			return send(res, 200, { tasks: delegation.list() });
 		case "/api/reminders":
@@ -654,6 +660,7 @@ async function fork(res: ServerResponse, body: Record<string, unknown>): Promise
 	}
 	if (!made) return send(res, 500, { error: "分叉没成功" });
 	const record = addClone(newCloneId(), made, { conv, entry });
+	copyFolders(conv, record.id);
 	broadcastClones();
 	send(res, 200, { clone: viewOf(record), clones: clonesView() });
 }
@@ -721,6 +728,7 @@ function discard(res: ServerResponse, id: string): void {
 	convs.delete(id);
 	dropCard(id);
 	removeClone(id);
+	forgetFolders(id);
 	broadcastClones();
 	send(res, 200, { clone: null, clones: clonesView(), handover: null });
 }
@@ -793,7 +801,7 @@ function state(conv = MAIN) {
 		history: page.lines,
 		historyStart: page.start,
 		approvals: gate.open(),
-		focus: shown(focusedFolders()),
+		focus: shown(focusedFolders(conv)),
 		// A question of hers the user has not answered: its buttons and the glowing input come back after a reload.
 		ask: ask ?? null,
 		trust,
@@ -893,6 +901,11 @@ function partsOf(body: Record<string, unknown>): Part[] {
 	return Array.isArray(body.parts) ? [...new Set(body.parts.filter(isPart))] : [];
 }
 
+/** The clones a backup request picks; undefined (all of them) when it names none. Trust boundary: from the page. */
+function cloneIdsOf(body: Record<string, unknown>): string[] | undefined {
+	return Array.isArray(body.clones) ? [...new Set(body.clones.filter(isCloneId))] : undefined;
+}
+
 function dayStamp(): string {
 	const now = new Date();
 	const pad = (n: number) => String(n).padStart(2, "0");
@@ -900,15 +913,19 @@ function dayStamp(): string {
 }
 
 /**
- * 设置 > 记忆 > 导入. Imported chat replaces the conversation, so 如心's session is closed while its files change and
- * opened again on the imported ones; memory is read afresh on every turn and needs nothing.
+ * 设置 > 记忆 > 导入. Imported chat replaces the conversation, and an imported clone replaces the one of the same id,
+ * so 如心's sessions are closed while their files change and opened again on the imported ones; memory is read
+ * afresh on every turn and needs nothing.
  */
-async function importBackup(res: ServerResponse, id: string, parts: Part[]): Promise<void> {
+async function importBackup(res: ServerResponse, id: string, parts: Part[], cloneIds?: string[]): Promise<void> {
 	if (parts.length === 0) return send(res, 400, { error: "至少选一项" });
-	const chat = parts.includes("chat");
+	const clones = parts.includes("clones") ? stagedClones(id, cloneIds) : [];
+	if (parts.includes("clones") && clones.length === 0) return send(res, 400, { error: "至少选一个分身" });
+	const chat = parts.includes("chat") || clones.length > 0;
 	if (chat && [...convs.values()].some((companion) => companion.busy)) {
 		return send(res, 409, { error: "如心正在忙，等她说完再导入聊天记录" });
 	}
+	if (clones.some((clone) => merging.has(clone))) return send(res, 409, { error: "有个分身正在合并，等它合并完再导入" });
 	if (chat) {
 		closeAll();
 		stopReminders();
@@ -919,10 +936,13 @@ async function importBackup(res: ServerResponse, id: string, parts: Part[]): Pro
 		result = importStaged(id, parts, {
 			openTask: (task) => delegation.taskState(task) === "open",
 			importTasks: (records) => delegation.importTasks(records),
-		});
+		}, cloneIds);
 	} catch (error) {
 		problem = error instanceof Error ? error.message : String(error);
 	}
+	// Folders in focus are cached per conversation; an imported clone reads its own file again.
+	for (const clone of clones) forgetFolders(clone);
+	if (clones.length) broadcastClones();
 	// Back before answering, so the chat the page opens next is the imported one.
 	if (chat && connection) await start(connection);
 	if (problem) return send(res, 422, { error: problem });

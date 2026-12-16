@@ -69,14 +69,42 @@
 	.msg.serene.report .msg-copy { bottom: 2px; }
 	.note { align-self: center; font-size: 12px; color: var(--muted); }
 	.note.error { color: var(--danger); }
+	/* Review outcomes are not runtime errors. A pass is a quiet centered line like her tool notes; a refusal is a small centered card. */
+	.review-notice { align-self: center; width: min(86%, 560px); min-width: 0; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.6; }
+	.review-notice .review-heading { display: flex; align-items: center; gap: 7px; font-weight: 500; color: var(--danger); }
+	.review-notice .review-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); flex: none; }
+	.review-notice.unavailable .review-heading { color: var(--text); }
+	.review-notice.unavailable .review-dot { background: var(--muted); }
+	.review-notice .review-meta { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; flex: none; }
+	.review-notice .review-reason { margin: 5px 0 7px; overflow-wrap: anywhere; white-space: pre-wrap; }
+	.review-notice summary { cursor: pointer; color: var(--muted); font-size: 11px; width: fit-content; list-style: none; }
+	.review-notice summary::-webkit-details-marker { display: none; }
+	.review-notice summary::after { content: " ›"; display: inline-block; transition: transform .15s; }
+	.review-notice details[open] > summary::after { transform: rotate(90deg); }
+	.review-notice summary:hover { color: var(--text); }
+	.review-notice pre { margin: 7px 0 0; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 11px/1.6 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; color: var(--muted); text-align: left; }
+	.review-notice.approved { width: auto; max-width: min(86%, 560px); background: none; border: none; padding: 0; text-align: center; color: var(--muted); }
+	.review-notice.approved summary { margin: 0 auto; font-size: 12px; }
+	.review-notice.approved details[open] { width: min(86vw, 560px); }
 	/* What she did with a tool: a quiet centered line between the bubbles. */
 	.note.action { max-width: 86%; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.note.action b { font-weight: 500; color: var(--text); opacity: .72; }
+	.note.live-edit .verb { animation: live-edit-pulse 1.4s ease-in-out infinite; }
+	.note.live-edit .plus, .note.live-edit .minus { font-variant-numeric: tabular-nums; margin-left: 4px; }
+	@keyframes live-edit-pulse { 50% { opacity: .45; } }
 	.note.thinking { display: flex; align-items: baseline; max-width: 86%; min-width: 0; white-space: nowrap; }
 	.note.thinking b { flex: none; font-weight: 500; color: var(--text); opacity: .72; }
 	.note.thinking .label { flex: none; }
 	.note.thinking .text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; opacity: .8; -webkit-mask-image: linear-gradient(to right, transparent, #000 24px); mask-image: linear-gradient(to right, transparent, #000 24px); }
-	.note.thinking.done { cursor: help; }
+	.note.thinking.done { cursor: pointer; user-select: none; }
+	.note.thinking.done:hover b, .note.thinking.done:hover .label { color: var(--text); opacity: 1; }
+	.note.thinking .chev { display: inline-block; flex: none; font-size: 10px; margin-left: 3px; transition: transform .15s; }
+	.note.thinking.open .chev { transform: rotate(90deg); }
+	/* What she thought, under 完成了思考: a long one stays clamped until 展开全部. */
+	.thinking-card { align-self: center; width: 100%; max-width: 86%; margin-top: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+	.thinking-card .body { white-space: pre-wrap; word-break: break-word; }
+	.thinking-card.clamped .body { max-height: 160px; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent); mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+	.thinking-card .more { display: block; margin: 4px auto 0; border: none; background: none; padding: 0; font-size: 12px; color: var(--accent); cursor: pointer; }
 	/* A run of tool notes folds into one line of counts; clicking it brings the lines back. */
 	.note.fold-line { border: none; background: none; padding: 0; align-self: center; max-width: 86%; font-size: 12px; color: var(--muted); cursor: pointer; }
 	.note.fold-line b { font-weight: 500; color: var(--text); opacity: .72; }
@@ -247,7 +275,7 @@
 	.tabs button.current { background: var(--accent-soft); color: var(--accent); }
 	.trust { gap: 14px; }
 	/* Every level uses identical geometry; bypass changes only the colors, never native appearance or height. */
-	.trust input[type=range] { --trust-track: linear-gradient(to right, var(--accent) 0%, var(--accent) var(--trust-fill, 0%), var(--line) var(--trust-fill, 0%), var(--line) 100%); --trust-thumb: var(--accent); appearance: none; -webkit-appearance: none; flex: none; height: 20px; margin: 0; padding: 0; border: none; border-radius: 0; background: none; cursor: pointer; }
+	.trust input[type=range] { --trust-track: linear-gradient(to right, var(--accent) 0%, var(--accent) var(--trust-fill, 0%), var(--line) var(--trust-fill, 0%), var(--line) 100%); --trust-thumb: var(--accent); appearance: none; -webkit-appearance: none; flex: none; height: 20px; margin: 0; padding: 0; border: none; border-radius: 0; background: none; touch-action: none; cursor: pointer; }
 	.trust input[type=range].bypass { --trust-track: #f4b8b8; --trust-thumb: #c95555; }
 	.trust input[type=range]::-webkit-slider-runnable-track { background: var(--trust-track); height: 6px; border-radius: 999px; }
 	.trust input[type=range]::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin-top: -5px; border: none; border-radius: 50%; background: var(--trust-thumb); }
@@ -256,10 +284,22 @@
 	.trust input[type=range].bypass::-moz-range-progress { background: #f4b8b8; }
 	.trust input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--trust-thumb); border: none; }
 	#trustHint { min-height: 40px; }
+	/* The numbers are just labels here; a click on one still switches to that level. */
 	.ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: -8px; padding: 0 2px; }
+	.ticks span { cursor: pointer; }
 	.ticks span.current { color: var(--accent); }
 	.level-name { text-align: center; font-size: 16px; }
 	.level-text { text-align: center; font-size: 13px; color: var(--muted); min-height: 40px; line-height: 1.55; }
+	/* Hovering one third of the track shows that level in a small card. Nothing else on the page moves or changes,
+	   so a preview can never be mistaken for a choice that was made. */
+	.trust-peek { position: absolute; z-index: 12; width: max-content; max-width: 220px; padding: 6px 9px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 16px rgba(43, 42, 40, .12); pointer-events: none; opacity: 0; transform: translateY(-2px); transition: opacity .12s ease, transform .12s ease, left .14s ease; }
+	.trust-peek.show { opacity: 1; transform: none; }
+	/* The first frame of a showing card is placed without sliding in from wherever it was last. */
+	.trust-peek.still { transition: none; }
+	.trust-peek b { display: block; font-size: 12.5px; font-weight: 500; color: var(--text); }
+	.trust-peek span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+	.trust-peek.warn b { color: var(--danger); }
+	@media (prefers-reduced-motion: reduce) { .trust-peek { transition: none; transform: none; } }
 	.approval .risk { color: var(--danger); font-size: 12px; margin: -2px 0 6px; }
 
 	/* 设置 > MCP: one card per server, a switch for the server, its tools as tags that a click crosses out. */
@@ -358,6 +398,16 @@
 	.part .check svg { width: 11px; height: 11px; opacity: 0; transform: scale(.6); transition: opacity .15s, transform .2s cubic-bezier(.3, .8, .4, 1.4); }
 	.part[aria-pressed="true"] .check { background: var(--accent); border-color: var(--accent); }
 	.part[aria-pressed="true"] .check svg { opacity: 1; transform: none; }
+	/* The clones under the 分身 row, each picked on its own. */
+	.clone-picks { display: flex; flex-direction: column; gap: 2px; margin: -2px 0 0 44px; max-height: 220px; overflow-y: auto; }
+	.clone-pick { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 6px 8px; border-radius: 8px; font-size: 12.5px; }
+	.clone-pick:hover { background: var(--bg); }
+	.clone-pick .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.clone-pick .meta { flex: none; font-size: 11.5px; color: var(--muted); }
+	.clone-pick .check { flex: none; width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #cfcac0; display: grid; place-items: center; color: #fff; transition: background .15s, border-color .15s; }
+	.clone-pick .check svg { width: 10px; height: 10px; opacity: 0; }
+	.clone-pick[aria-pressed="true"] .check { background: var(--accent); border-color: var(--accent); }
+	.clone-pick[aria-pressed="true"] .check svg { opacity: 1; }
 	.part-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); margin-top: -2px; }
 	.part-file { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); background: var(--bg); border-radius: 9px; padding: 7px 10px; margin-top: -2px; }
 	.part-file b { color: var(--text); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -550,6 +600,7 @@
 		<input type="range" id="trustRange" min="0" max="2" step="1" aria-label="信任度">
 		<div class="ticks" id="trustTicks"><span>0</span><span>1</span><span>2</span></div>
 		<div class="level-text" id="trustText"></div>
+		<div class="trust-peek" id="trustPeek" role="tooltip" aria-hidden="true"><b></b><span></span></div>
 		<div class="hint" id="trustHint"></div>
 	</div>
 	<div class="step mcp hidden" id="stepMcp">
@@ -946,11 +997,64 @@ function showTrustStep() {
 }
 
 function renderTrust(level) {
-	$("trustRange").classList.toggle("bypass", level === 2);
-	$("trustRange").style.setProperty("--trust-fill", `${level * 50}%`);
+	const step = $("trustRange");
+	step.classList.toggle("bypass", level === 2);
+	step.style.setProperty("--trust-fill", `${level * 50}%`);
 	$("trustName").textContent = TRUST_LEVELS[level].name;
 	$("trustText").textContent = TRUST_LEVELS[level].text;
 	[...$("trustTicks").children].forEach((tick, i) => tick.classList.toggle("current", i === level));
+}
+
+// A hover on one third of the track shows that level in a card; the page itself keeps showing the level that is
+// actually saved, so nothing reads as already switched.
+const trustPeek = { level: null };
+
+function showTrustPeek(level) {
+	const saved = Number($("trustRange").value);
+	// Pointing at the saved level simply puts the card away, without touching its transition.
+	if (level === saved) return hideTrustPeek();
+	// Moving inside one third must not rewrite the card: that is what made it flicker.
+	if (trustPeek.level === level && $("trustPeek").classList.contains("show")) return;
+	const first = trustPeek.level === null;
+	trustPeek.level = level;
+	const box = $("trustPeek");
+	box.querySelector("b").textContent = TRUST_LEVELS[level].name;
+	box.querySelector("span").textContent = TRUST_LEVELS[level].text;
+	box.classList.toggle("warn", level === 2);
+	box.classList.add("show");
+	placeTrustPeek(level, first);
+}
+
+/** Under the middle of that third, kept inside the window; a move between thirds slides there. */
+function placeTrustPeek(level, instant) {
+	const box = $("trustPeek");
+	const track = $("trustRange").getBoundingClientRect();
+	// The width is read once while the card is laid out at the window's left edge, then kept from sliding.
+	box.style.transform = "none";
+	box.style.left = "0px";
+	box.style.top = `${Math.round(track.bottom + 8)}px`;
+	const width = box.offsetWidth;
+	const centre = track.left + (track.width * (level + 0.5)) / 3;
+	const left = Math.min(Math.max(4, centre - width / 2), Math.max(4, innerWidth - width - 4));
+	box.style.left = `${Math.round(left)}px`;
+	box.style.transform = "";
+	if (instant) box.classList.add("still");
+	else requestAnimationFrame(() => box.classList.remove("still"));
+}
+
+function hideTrustPeek() {
+	if (trustPeek.level === null) return;
+	trustPeek.level = null;
+	$("trustPeek").classList.remove("show", "still");
+}
+
+/** The third of the track under the cursor, or undefined when the cursor is off the track (the numbers included). */
+function trustLevelAt(event) {
+	if (!event.target.closest?.(".trust input[type=range]")) return undefined;
+	const track = event.target.getBoundingClientRect();
+	const x = (event.clientX - track.left) / track.width;
+	if (x < 0 || x > 1) return undefined;
+	return Math.min(2, Math.max(0, Math.floor(x * 3)));
 }
 
 async function saveTrust() {
@@ -1774,7 +1878,7 @@ function foldCounts(run) {
 		const times = note.classList.contains("bash") ? 1 : Math.max(1, note.actionTargets?.length ?? 1);
 		if (note.classList.contains("bash")) other += times;
 		else if (note.actionVerb === "读取了" || note.actionVerb === "阅读了") reads += times;
-		else if (note.actionVerb === "修改了" || note.actionVerb === "写入了") edits += times;
+		else if (note.actionVerb === "修改了" || note.actionVerb === "写入了" || note.classList.contains("live-edit")) edits += times;
 		else other += times;
 	}
 	const parts = [];
@@ -1788,9 +1892,49 @@ function foldCounts(run) {
 const JOINED_VERBS = new Set(["读取了", "修改了", "写入了", "查看了目录"]);
 const JOINED_SHOWN = 3;
 
+/** The live line of a write or edit call still on screen, if any. */
+function liveEditLine(id) {
+	return [...chatBox().querySelectorAll(".note.live-edit")].find((node) => node.callId === id);
+}
+
+/** "如心 正在修改 notes.md +20 -13" while the call is written and run; its action line takes its place when it is done. */
+function showEditProgress(progress) {
+	let line = liveEditLine(progress.id);
+	if (progress.state === "gone") {
+		line?.remove();
+		return;
+	}
+	if (!line) {
+		line = el("div", "note action live-edit" + entering("fade"));
+		line.callId = progress.id;
+		line.actor = ui.actor;
+		chatBox().appendChild(line);
+	}
+	const name = el("b", "", line.actor ?? "如心");
+	const verb = el("span", "verb", ` ${progress.verb} ${progress.target}`);
+	line.replaceChildren(name, verb, el("span", "plus", "+" + progress.added), el("span", "minus", "-" + progress.removed));
+	line.title = progress.detail ?? "";
+	scrollDown();
+}
+
 /** "如心 读取了 notes.md"; hovering shows the full path or command. Waits for her bubbles still queued above it. */
-function addAction(action, animate = true) {
+function addAction(action, animate = true, call) {
 	const chat = chatBox();
+	const live = call ? liveEditLine(call) : undefined;
+	if (live) {
+		// Last in the chat: it goes, and the action joins the lines before it as usual. Otherwise it turns into the action where it is.
+		if (live !== chat.lastElementChild) {
+			live.className = "note action";
+			live.callId = undefined;
+			live.actionVerb = action.verb;
+			live.actionTargets = [action.target];
+			live.actionDetails = action.detail ? [action.detail] : [];
+			renderAction(live);
+			return;
+		}
+		live.remove();
+		animate = false;
+	}
 	const last = chat.lastElementChild;
 	if (last?.actionVerb === action.verb && last.actor === ui.actor && JOINED_VERBS.has(action.verb)) {
 		if (!last.actionTargets.includes(action.target)) last.actionTargets.push(action.target);
@@ -1948,6 +2092,37 @@ function stopBashTimer(id) {
 function clearBashCards() {
 	for (const id of bashCards.keys()) stopBashTimer(id);
 	bashCards.clear();
+}
+
+function addApprovalNotice(notice) {
+	// Older sessions contain only a flat text line. Preserve it in details rather than guessing its fields.
+	const status = notice.status || (notice.text?.startsWith("AI 审批通过") ? "approved" : notice.text?.startsWith("AI 审批拒绝") ? "rejected" : "unavailable");
+	if (!notice.status && notice.text) {
+		// Old lines read "AI 审批拒绝了操作 <tool> <detail>：<reason>".
+		const tool = notice.text.match(/了操作 (\w+)/)?.[1];
+		const operation = tool === "bash" ? "执行命令" : tool === "write" ? "写入文件" : tool === "edit" ? "修改文件" : undefined;
+		const cut = status === "rejected" ? notice.text.indexOf("：") : -1;
+		notice = { ...notice, operation, reason: cut >= 0 ? notice.text.slice(cut + 1) : undefined };
+	}
+	const box = el("div", "review-notice " + status + entering("fade"));
+	const details = document.createElement("details");
+	const raw = el("pre", "", notice.detail || notice.text || "暂无操作详情");
+	if (status === "approved") {
+		// One centered line, the way her other tool notes read; the command opens under it.
+		details.append(el("summary", "", `AI 审批通过 · ${notice.operation || "查看操作"}`), raw);
+		box.appendChild(details);
+	} else {
+		const heading = el("div", "review-heading");
+		heading.append(el("span", "review-dot"), el("span", "", status === "rejected" ? "AI 审批拒绝了这项操作" : "自动审批暂不可用"));
+		heading.appendChild(el("span", "review-meta", status === "rejected" ? "未执行" : "已转人工确认"));
+		box.appendChild(heading);
+		box.appendChild(el("div", "review-reason", notice.reason || (status === "rejected" ? "这项操作没有通过审批，原因见详情。" : "自动审批未能完成，已转为由你确认。")));
+		details.appendChild(el("summary", "", notice.operation ? `${notice.operation} · 查看详情` : "查看详情"));
+		details.appendChild(raw);
+		box.appendChild(details);
+	}
+	chatBox().appendChild(box);
+	scrollDown();
 }
 
 function addNote(text, isError) {
@@ -2229,7 +2404,7 @@ function onEvent(event) {
 		case "approval_done":
 			return removeApproval(event.id);
 		case "approval_notice":
-			if (event.from ? ui.view === event.from.task : ui.view === null && ui.conv === (event.conv ?? "main")) addNote(event.text, event.error);
+			if (event.from ? ui.view === event.from.task : ui.view === null && ui.conv === (event.conv ?? "main")) addApprovalNotice(event);
 			return;
 		case "tasks":
 			return setTasks(event.tasks);
@@ -2289,7 +2464,10 @@ function applyChat(event) {
 			addChanges(event.files);
 			break;
 		case "action":
-			addAction(event.action);
+			addAction(event.action, true, event.call);
+			break;
+		case "edit_progress":
+			showEditProgress(event.progress);
 			break;
 		case "bash":
 			addBash(event.run);
@@ -2355,7 +2533,7 @@ function showThinking(event) {
 	if (event.phase === "end") finishThinking();
 }
 
-/** Turns the live line into "如心 完成了思考"; hovering shows what she thought. */
+/** Turns the live line into "如心 完成了思考"; clicking it opens what she thought, a long thought folded at first. */
 function finishThinking() {
 	const line = thinkingLine;
 	if (!line) return;
@@ -2365,7 +2543,34 @@ function finishThinking() {
 	line.classList.add("done");
 	line.querySelector(".label").textContent = " 完成了思考";
 	line.querySelector(".text").remove();
-	line.title = thought.length > 2000 ? `${thought.slice(0, 2000)}…` : thought;
+	line.append(el("span", "chev", "›"));
+	const card = el("div", "thinking-card hidden");
+	const body = el("div", "body", thought);
+	card.append(body);
+	card.onclick = (e) => e.stopPropagation();
+	line.after(card);
+	let measured = false;
+	line.onclick = () => {
+		const open = card.classList.toggle("hidden") === false;
+		line.classList.toggle("open", open);
+		if (!open) return;
+		// Measured on the first open, when the card has a width: only a thought taller than the clamp gets folded.
+		if (!measured) {
+			measured = true;
+			if (body.scrollHeight > 200) {
+				card.classList.add("clamped");
+				const more = el("button", "more", "展开全部");
+				more.type = "button";
+				more.onclick = () => {
+					const clamped = card.classList.toggle("clamped");
+					more.textContent = clamped ? "展开全部" : "收起";
+				};
+				card.append(more);
+			}
+		}
+		// Only as far as the card needs: an old thought opened higher up must not throw the chat to its end.
+		card.scrollIntoView({ block: "nearest" });
+	};
 }
 
 function connectEvents() {
@@ -2432,7 +2637,7 @@ async function loadState() {
 /** Lines from the history, without animation, appended to chatBox(). */
 function renderLines(lines) {
 	for (const line of lines) {
-		if (line.role === "approval_notice") addNote(line.text, line.error);
+		if (line.role === "approval_notice") addApprovalNotice(line);
 		else if (line.role === "changes") addChanges(line.files);
 		else if (line.role === "task") addTaskNote(line.task, false);
 		else if (line.role === "action") addAction(line.action, false);
@@ -2605,12 +2810,12 @@ function fillTray(id, items, onRemove) {
 	tray.classList.toggle("hidden", items.length === 0);
 }
 
-/** Folders in focus are kept by the server and go into every run; × takes one out right away. */
+/** Folders in focus are kept by the server for each conversation and go into its runs; × takes one out right away. */
 function renderFocus(folders) {
 	ui.focus = folders;
 	fillTray("focusTray", folders, async (item) => {
 		try {
-			renderFocus((await api("/api/unfocus", { path: item.path })).folders);
+			renderFocus((await api("/api/unfocus", { path: item.path, conv: ui.conv })).folders);
 		} catch (error) {
 			addNote(error.message, true);
 		}
@@ -2654,7 +2859,7 @@ async function attach(kind) {
 		const paths = await choosePaths(kind);
 		if (!paths.length) return;
 		if (kind === "folder") {
-			renderFocus((await api("/api/focus", { paths })).folders);
+			renderFocus((await api("/api/focus", { paths, conv: ui.conv })).folders);
 		} else {
 			const { items } = await api("/api/inspect", { paths });
 			const fresh = items.filter((item) => !ui.attachments.some((old) => old.path === item.path));
@@ -3562,6 +3767,10 @@ const PART_INFO = {
 		name: "聊天记录",
 		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M3.5 5.5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-3.5 3v-3h0a2 2 0 0 1-2-2Z"/></svg>',
 	},
+	clones: {
+		name: "分身",
+		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6.5 6.5V5a1.5 1.5 0 0 1 1.5-1.5h7A1.5 1.5 0 0 1 16.5 5v6a1.5 1.5 0 0 1-1.5 1.5h-1.5"/><path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h7a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 12 15H8.5l-3 2.5V15H5a1.5 1.5 0 0 1-1.5-1.5Z"/></svg>',
+	},
 	memory: {
 		name: "记忆",
 		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 16.5s-6-3.6-6-8.2A3.3 3.3 0 0 1 10 6.4a3.3 3.3 0 0 1 6 1.9c0 4.6-6 8.2-6 8.2Z"/></svg>',
@@ -3571,10 +3780,11 @@ const PART_INFO = {
 		icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6.5" width="12" height="9" rx="2.5"/><path d="M10 3.5v3M7.5 10.5v1M12.5 10.5v1"/></svg>',
 	},
 };
-const PART_ORDER = ["chat", "memory", "agents"];
+const PART_ORDER = ["chat", "clones", "memory", "agents"];
+const CLONE_STATUS_WORDS = { open: "进行中", merged: "已合并", dropped: "已丢弃" };
 const CHECK_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.5 6.2 2.3 2.3 4.7-5"/></svg>';
 /** mode is "export" or "import"; staged is the zip picked for import, as /api/backup/pick described it. */
-const memoryUi = { busy: false, mode: "export", local: [], staged: null, picked: new Set() };
+const memoryUi = { busy: false, mode: "export", local: [], staged: null, picked: new Set(), pickedClones: new Set() };
 
 function showMemoryStep() {
 	conceal($("stepKey"), $("stepModel"), $("stepTrust"), $("stepMcp"), $("stepSkill"), $("stepAgent"), $("stepReminder"));
@@ -3610,6 +3820,7 @@ function partWords(summary) {
 	if (!summary || summary.count === 0) return "";
 	let count;
 	if (summary.part === "chat") count = `${summary.count} 条消息`;
+	else if (summary.part === "clones") count = `${summary.count} 个分身`;
 	else if (summary.part === "agents") count = `${summary.count} 个任务`;
 	else count = [summary.core ? "核心记忆" : "", summary.days ? `${summary.days} 天日记` : ""].filter(Boolean).join(" + ");
 	const span = spanWords(summary.from, summary.to);
@@ -3641,18 +3852,23 @@ function openPartsDialog(mode) {
 		return summary && summary.count > 0;
 	};
 	memoryUi.picked = new Set(PART_ORDER.filter(usable));
+	memoryUi.pickedClones = new Set((parts.find((item) => item.part === "clones")?.clones ?? []).map((clone) => clone.id));
 	$("partsDialogTitle").textContent = mode === "export" ? "导出" : "导入";
 	$("partsDialogSub").textContent =
 		mode === "export"
 			? "选好后挑个地方存，会打包成一个 zip。"
-			: "同名的记忆文件和代理任务会被换成压缩包里的。被换掉的会先备份一份。";
+			: "同一个分身、同名的记忆文件和代理任务会被换成压缩包里的。被换掉的会先备份一份。";
 	$("partsFile").classList.toggle("hidden", mode !== "import");
 	if (mode === "import") {
 		$("partsFileName").textContent = memoryUi.staged.name;
 		$("partsFileDate").textContent = memoryUi.staged.exportedAt ? `${messageTime(memoryUi.staged.exportedAt)} 导出` : "";
 	}
 	$("partsGo").textContent = mode === "export" ? "导出" : "导入";
-	const rows = PART_ORDER.filter((part) => mode === "export" || parts.some((item) => item.part === part)).map((part) => partRow(part, parts.find((item) => item.part === part)));
+	const rows = PART_ORDER.filter((part) => mode === "export" || parts.some((item) => item.part === part)).flatMap((part) => {
+		const summary = parts.find((item) => item.part === part);
+		const row = partRow(part, summary);
+		return part === "clones" && summary?.clones?.length ? [row, clonePicks(summary.clones)] : [row];
+	});
 	$("partsList").replaceChildren(...rows);
 	setPartsFound("");
 	syncParts();
@@ -3677,14 +3893,53 @@ function partRow(part, summary) {
 	row.onclick = () => {
 		if (memoryUi.picked.has(part)) memoryUi.picked.delete(part);
 		else memoryUi.picked.add(part);
+		if (part === "clones") setAllClones(memoryUi.picked.has(part));
 		syncParts();
 	};
 	return row;
 }
 
+/** The clones under the 分身 row: each one picked on its own; none picked leaves the part out. */
+function clonePicks(clones) {
+	const list = el("div", "clone-picks");
+	list.id = "clonePicks";
+	for (const clone of clones) {
+		const row = el("button", "clone-pick");
+		row.type = "button";
+		row.dataset.clone = clone.id;
+		const check = el("span", "check");
+		check.innerHTML = CHECK_SVG;
+		const meta = [CLONE_STATUS_WORDS[clone.status] ?? "", clone.messages ? `${clone.messages} 条` : "空的"].filter(Boolean).join(" · ");
+		row.append(check, el("span", "name", clone.name), el("span", "meta", meta));
+		row.onclick = () => {
+			if (memoryUi.pickedClones.has(clone.id)) memoryUi.pickedClones.delete(clone.id);
+			else memoryUi.pickedClones.add(clone.id);
+			if (memoryUi.pickedClones.size) memoryUi.picked.add("clones");
+			else memoryUi.picked.delete("clones");
+			syncParts();
+		};
+		list.append(row);
+	}
+	return list;
+}
+
+function setAllClones(on) {
+	const rows = $("clonePicks") ? [...$("clonePicks").children] : [];
+	memoryUi.pickedClones = new Set(on ? rows.map((row) => row.dataset.clone) : []);
+}
+
+function partRows() {
+	return [...$("partsList").children].filter((row) => row.classList.contains("part"));
+}
+
 function syncParts() {
-	const rows = [...$("partsList").children];
+	const rows = partRows();
 	for (const row of rows) row.setAttribute("aria-pressed", String(memoryUi.picked.has(row.dataset.part)));
+	const picks = $("clonePicks");
+	if (picks) {
+		picks.classList.toggle("hidden", !memoryUi.picked.has("clones"));
+		for (const row of picks.children) row.setAttribute("aria-pressed", String(memoryUi.pickedClones.has(row.dataset.clone)));
+	}
 	const usable = rows.filter((row) => !row.disabled);
 	const all = usable.length > 0 && usable.every((row) => memoryUi.picked.has(row.dataset.part));
 	$("partsAll").textContent = all ? "全不选" : "全选";
@@ -3713,21 +3968,21 @@ async function runParts() {
 	try {
 		if (memoryUi.mode === "export") {
 			setPartsFound("选一下存在哪…");
-			const result = await api("/api/backup/export", { parts });
+			const result = await api("/api/backup/export", { parts, clones: [...memoryUi.pickedClones] });
 			if (result.cancelled) return setPartsFound("");
 			closePartsDialog(true);
 			setHint("memoryHint", `存好了：${result.path.split("/").pop()}`, "");
 			return;
 		}
 		setPartsFound("导入中…");
-		const result = await api("/api/backup/import", { id: memoryUi.staged.id, parts });
+		const result = await api("/api/backup/import", { id: memoryUi.staged.id, parts, clones: [...memoryUi.pickedClones] });
 		memoryUi.staged = null;
 		closePartsDialog(true);
 		const done = PART_ORDER.filter((part) => result.imported[part] !== undefined).map((part) => PART_INFO[part].name);
 		const skipped = result.skippedTasks ? `，${result.skippedTasks} 个还在跑的任务没动` : "";
 		setHint("memoryHint", `导入好了：${done.join("、")}${skipped}`, "");
 		loadMemorySummary();
-		if (parts.includes("chat")) ui.historyGen++;
+		if (parts.includes("chat") || parts.includes("clones")) ui.historyGen++;
 	} catch (error) {
 		setPartsFound(error.message, "error");
 	} finally {
@@ -3768,9 +4023,10 @@ $("memoryImport").onclick = async () => {
 	}
 };
 $("partsAll").onclick = () => {
-	const usable = [...$("partsList").children].filter((row) => !row.disabled).map((row) => row.dataset.part);
+	const usable = partRows().filter((row) => !row.disabled).map((row) => row.dataset.part);
 	const all = usable.every((part) => memoryUi.picked.has(part));
 	memoryUi.picked = new Set(all ? [] : usable);
+	setAllClones(memoryUi.picked.has("clones"));
 	syncParts();
 };
 $("partsCancel").onclick = () => closePartsDialog();
@@ -3909,6 +4165,8 @@ async function openConv(conv) {
 	$("input").value = "";
 	ui.attachments = [];
 	renderAttachments();
+	// The folders in focus belong to the conversation too; the next one's come with its state.
+	renderFocus([]);
 	autosize();
 	showAsk(null);
 	ui.conv = conv;
@@ -4492,6 +4750,24 @@ $("setupTabs").onclick = (event) => {
 };
 $("trustRange").addEventListener("input", () => renderTrust(Number($("trustRange").value)));
 $("trustRange").addEventListener("change", saveTrust);
+// Hovering the track or its numbers peeks at that level; leaving them puts the card away.
+$("stepTrust").addEventListener("pointermove", (event) => {
+	const level = trustLevelAt(event);
+	if (level === undefined) hideTrustPeek();
+	else showTrustPeek(level);
+});$("stepTrust").addEventListener("pointerleave", hideTrustPeek);
+// A click on a number goes straight to that level.
+for (const tick of $("trustTicks").children) {
+	tick.addEventListener("click", () => {
+		$("trustRange").value = tick.textContent;
+		renderTrust(Number(tick.textContent));
+		saveTrust();
+		hideTrustPeek();
+	});
+}
+// The card is placed by numbers that move with the window.
+addEventListener("resize", hideTrustPeek);
+document.addEventListener("scroll", hideTrustPeek, true);
 $("settingsBtn").onclick = async () => {
 	closeSessionMenu();
 	leaveView();
@@ -4567,7 +4843,7 @@ const tips = { el: null, target: null, timer: 0, hiddenAt: 0 };
 const TIP_DELAY_MS = 450;
 const TIP_WARM_MS = 400;
 const TIP_GAP = 8;
-// A longer text (her thinking, on 完成了思考) is cut here, so the tip never covers the window.
+// A longer text is cut here, so the tip never covers the window.
 const TIP_MAX_CHARS = 400;
 
 function adoptTitle(node) {

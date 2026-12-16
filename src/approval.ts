@@ -10,6 +10,15 @@ import { MEMORY_TOOLS, ask as askModel } from "./memory-extension.ts";
 import type { Api, Model } from "@earendil-works/pi-ai";
 
 export const AI_APPROVAL_ENTRY = "serene-ai-approval";
+export interface ApprovalNotice {
+	/** Retained for older clients and session entries. */
+	text: string;
+	error: boolean;
+	status?: "approved" | "rejected" | "unavailable";
+	operation?: string;
+	detail?: string;
+	reason?: string;
+}
 export interface ReviewDecision { approved: boolean; reason: string }
 export type AIReviewer = (runtime: ModelRuntime, model: Model<Api>, input: string, signal: AbortSignal) => Promise<ReviewDecision>;
 
@@ -31,7 +40,7 @@ export const reviewOperation: AIReviewer = async (runtime, model, input, signal)
 import { PEEK_TOOL } from "./shared.ts";
 import { missedReminderOf, REMINDER_TOOLS } from "./reminders.ts";
 import { SKILL_TOOLS } from "./skill-tools.ts";
-import { commandRisk, readRisk, writeRisk } from "./risk.ts";
+import { commandRisk, readRisk, writeRisk, skillMutationReason } from "./risk.ts";
 
 /** One pending question shown above the input box; writes and edits carry the diff instead of a detail text. */
 export interface ApprovalRequest {
@@ -50,7 +59,7 @@ export interface ApprovalRequest {
 export interface ApprovalEvents {
 	requested(request: ApprovalRequest): void;
 	settled(id: string): void;
-	reviewed?(notice: { text: string; error: boolean; from?: ApprovalRequest["from"]; conv?: string }): void;
+	reviewed?(notice: ApprovalNotice & { from?: ApprovalRequest["from"]; conv?: string }): void;
 }
 
 /**
@@ -133,6 +142,9 @@ export class ApprovalGate {
 				});
 			}
 			pi.on("tool_call", async (event, ctx) => {
+				// A format/lifecycle constraint: neither user approval nor bypass mode can override it.
+				const skillReason = skillMutationReason(event.toolName, event.input as Record<string, unknown>, ctx.cwd);
+				if (skillReason) return { block: true, reason: skillReason };
 				if (!from && this.missed.has(conv) && !TALK_TOOLS.has(event.toolName)) {
 					return this.confirmMissed(conv, event, ctx.cwd, actor, ctx.signal);
 				}
@@ -144,9 +156,14 @@ export class ApprovalGate {
 				if (ctx.signal?.aborted) return { block: true, reason: "操作已取消。" };
 				const content = { ...(await describe(event, ctx.cwd, actor)), risk, from, conv: shownConv };
 				if (level === 1) {
-					const notice = (text: string, error = false) => {
-						pi.appendEntry(AI_APPROVAL_ENTRY, { text, error });
-						this.events.reviewed?.({ text, error, from, conv: shownConv });
+					const notice = (text: string, status: NonNullable<ApprovalNotice["status"]>, reason: string) => {
+						const data: ApprovalNotice = {
+							text, error: status !== "approved", status, reason,
+							operation: event.toolName === "bash" ? "执行命令" : event.toolName === "write" ? "写入文件" : event.toolName === "edit" ? "修改文件" : "执行操作",
+							detail: content.detail,
+						};
+						pi.appendEntry(AI_APPROVAL_ENTRY, data);
+						this.events.reviewed?.({ ...data, from, conv: shownConv });
 					};
 					try {
 						if (!runtime || !ctx.model) throw new Error("审批模型不可用");
@@ -155,11 +172,11 @@ export class ApprovalGate {
 						const decision = await this.review(runtime, ctx.model, input, ctx.signal);
 						if (ctx.signal?.aborted) return { block: true, reason: "操作已取消。" };
 						const operation = `${event.toolName} ${content.detail}`.slice(0, 240);
-						notice(`AI 审批${decision.approved ? "通过" : "拒绝"}了操作 ${operation}${decision.approved ? "" : `：${decision.reason}`}`, !decision.approved);
+						notice(`AI 审批${decision.approved ? "通过" : "拒绝"}了操作 ${operation}${decision.approved ? "" : `：${decision.reason}`}`, decision.approved ? "approved" : "rejected", decision.reason);
 						return decision.approved ? undefined : { block: true, reason: `AI 审批拒绝：${decision.reason}。不要绕过审批执行同一操作。` };
 					} catch {
 						if (ctx.signal?.aborted) return { block: true, reason: "操作已取消。" };
-						notice("AI 审批未能完成，已转为由你确认", true);
+						notice("AI 审批未能完成，已转为由你确认", "unavailable", "自动审批暂不可用，已转为由你确认。");
 					}
 				}
 				const approved = await this.ask(content, ctx.signal);

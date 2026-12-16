@@ -4,6 +4,54 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { posix } from "node:path";
 import { parse } from "shell-quote";
 import { resolveToolPath } from "./changes.ts";
+import { DATA_DIR } from "./config.ts";
+
+/** A workflow constraint, not an approval decision. This is a common-command guard, not a shell sandbox. */
+export function skillMutationReason(tool: string, input: Record<string, unknown>, cwd: string): string | undefined {
+	const roots = [posix.join(DATA_DIR, "skills")];
+	const protectedFile = (path: string, base: string) => {
+		const file = resolveToolPath(path, base);
+		return posix.basename(file).toLowerCase() === "skill.md" && roots.some((root) => inside(file, root));
+	};
+	const reason = "技能定义不能直接写入、修改或删除。请用 create_skill 创建、update_skill 修改、delete_skill 删除；它们会校验元信息并重新加载。配套脚本和参考资料可以正常写入。";
+	if ((tool === "write" || tool === "edit") && typeof input.path === "string") {
+		return protectedFile(input.path, cwd) ? reason : undefined;
+	}
+	if (tool !== "bash" || typeof input.command !== "string") return undefined;
+	const check = (script: string, base: string, depth: number): boolean => {
+		if (depth > MAX_DEPTH) return false;
+		for (const inner of substitutions(script)) if (check(inner, base, depth + 1)) return true;
+		for (const line of script.split("\n")) {
+			for (const segment of segments(line)) {
+				if (segment.writes.some((target) => protectedFile(target, base))) return true;
+				const words = commandWords(segment.words);
+				const name = posix.basename(words[0]?.text ?? "");
+				const args = words.slice(1);
+				if (name === "cd") { base = changeDir(args[0], base) ?? base; continue; }
+				if (SHELLS.has(name) || name === "eval") {
+					const at = args.findIndex((arg) => /^-[a-z]*c$/.test(arg.text));
+					const inner = name === "eval" ? args.map((arg) => arg.text).join(" ") : args[at + 1]?.text;
+					if ((name === "eval" || at >= 0) && inner && check(inner, base, depth + 1)) return true;
+				}
+				const mutates = WRITERS.has(name) || ((name === "sed" || name === "perl") && args.some((arg) => /^-[a-zA-Z]*i/.test(arg.text)));
+				if (mutates && args.some((arg) => protectedFile(arg.text, base))) return true;
+				// Removing/moving a skill directory also removes its definition; auxiliary subdirectories remain writable.
+				if ((name === "rm" || name === "mv") && args.filter((arg) => !arg.text.startsWith("-")).some((arg) => {
+					const path = resolveToolPath(arg.text, base);
+					return roots.some((root) => path === root || posix.dirname(path) === root);
+				})) return true;
+				// Literal paths inside inline programs are common. Arbitrary computed paths/external scripts cannot be inferred.
+				if (INTERPRETERS.has(name) && args.some((arg) => {
+					if (!/(write|append|unlink|remove|rename|truncate|open\s*\([^)]*,\s*["'][wax+])/i.test(arg.text)) return false;
+					return [...arg.text.matchAll(/["']([^"'\n]+)["']/g)].some((match) => protectedFile(match[1]!, base));
+				})) return true;
+			}
+		}
+		return false;
+	};
+	try { return check(input.command, cwd, 0) ? reason : undefined; }
+	catch { return undefined; } // Shell syntax outside shell-quote's subset still follows ordinary approval.
+}
 
 /** Why a shell command is risky, in one sentence for the approval box; undefined when nothing matched. */
 export function commandRisk(command: string, cwd: string): string | undefined {

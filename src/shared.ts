@@ -34,12 +34,32 @@ function sleep(ms: number): Promise<void> {
 }
 
 function readCards(): Record<string, Card> {
+	return readCardsFile(CARDS_FILE);
+}
+
+/** A cards.json as it is on disk, here or in a backup; cards that are not well-formed are left out. */
+export function readCardsFile(path: string): Record<string, Card> {
 	try {
-		const raw = JSON.parse(readFileSync(CARDS_FILE, "utf8")) as Record<string, Card>;
-		return raw && typeof raw === "object" ? raw : {};
+		const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, Card>;
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+		const cards: Record<string, Card> = {};
+		for (const [conv, card] of Object.entries(raw)) {
+			if (card && typeof card.topic === "string" && typeof card.status === "string" && typeof card.at === "number") cards[conv] = card;
+		}
+		return cards;
 	} catch {
 		return {};
 	}
+}
+
+/** Puts imported cards in, replacing those of the same conversations. */
+export function putCards(incoming: Record<string, Card>): void {
+	if (Object.keys(incoming).length === 0) return;
+	const cards = { ...readCards(), ...incoming };
+	mkdirSync(CLONES_DIR, { recursive: true });
+	const temp = `${CARDS_FILE}.tmp`;
+	writeFileSync(temp, JSON.stringify(cards, null, 1), { mode: 0o600 });
+	renameSync(temp, CARDS_FILE);
 }
 
 export function cardOf(conv: string): Card | undefined {

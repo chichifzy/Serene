@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { DATA_DIR, SESSIONS_DIR } from "./config.ts";
 
 export const CLONES_DIR = join(SESSIONS_DIR, "clones");
-const CLONES_FILE = join(CLONES_DIR, "clones.json");
+export const CLONES_FILE = join(CLONES_DIR, "clones.json");
 /** The id the main conversation goes by wherever a conversation is named. */
 export const MAIN = "main";
 
@@ -46,10 +46,16 @@ interface ClonesFile {
 }
 
 function read(): ClonesFile {
+	return readClonesFile(CLONES_FILE);
+}
+
+/**
+ * A clones.json as it is on disk, here or in a backup. Every clone's file is in CLONES_DIR; only its name is trusted,
+ * so a list from a backup made under another home folder (or edited by hand) still points here and nowhere else.
+ */
+export function readClonesFile(path: string): ClonesFile {
 	try {
-		const raw = JSON.parse(readFileSync(CLONES_FILE, "utf8")) as Partial<ClonesFile>;
-		// Every clone's file is in CLONES_DIR; only its name is trusted, so a list from a backup made under another
-		// home folder (or edited by hand) still points here and nowhere else.
+		const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<ClonesFile>;
 		const clones = Array.isArray(raw.clones)
 			? raw.clones.filter(isRecord).map((item) => ({ ...item, file: join(CLONES_DIR, basename(item.file)) }))
 			: [];
@@ -62,7 +68,51 @@ function read(): ClonesFile {
 
 function isRecord(value: unknown): value is CloneRecord {
 	const item = value as CloneRecord;
-	return !!item && typeof item.id === "string" && isCloneId(item.id) && typeof item.file === "string" && typeof item.number === "number";
+	return (
+		!!item &&
+		typeof item.id === "string" &&
+		isCloneId(item.id) &&
+		typeof item.file === "string" &&
+		typeof item.number === "number" &&
+		typeof item.name === "string" &&
+		(item.status === "open" || item.status === "merged" || item.status === "dropped") &&
+		typeof item.createdAt === "number" &&
+		typeof item.updatedAt === "number"
+	);
+}
+
+/**
+ * Puts imported clones into the list: one with an id already here replaces it, the others are added. An imported
+ * clone still named 分身 N whose N another clone here already reads gets the smallest free N instead, so no two
+ * clones go by the same name.
+ */
+export function mergeClones(incoming: CloneRecord[]): CloneRecord[] {
+	const data = read();
+	const ids = new Set(incoming.map((item) => item.id));
+	data.clones = data.clones.filter((item) => !ids.has(item.id));
+	const taken = new Set(data.clones.flatMap((item) => numberIn(item.name)));
+	const merged: CloneRecord[] = [];
+	for (const item of incoming) {
+		const record = { ...item };
+		const [n] = numberIn(record.name);
+		if (n !== undefined && taken.has(n)) {
+			let free = 1;
+			while (taken.has(free)) free++;
+			record.number = free;
+			record.name = `分身 ${free}`;
+		}
+		for (const k of numberIn(record.name)) taken.add(k);
+		data.clones.push(record);
+		merged.push(record);
+		data.next = Math.max(data.next, record.number + 1);
+	}
+	write(data);
+	return merged;
+}
+
+function numberIn(name: string): number[] {
+	const m = name.match(/^分身 (\d+)$/);
+	return m ? [Number(m[1])] : [];
 }
 
 function write(file: ClonesFile): void {
@@ -108,8 +158,9 @@ export function newCloneId(): string {
 export function addClone(id: string, file: string, from?: { conv: string; entry: string }): CloneRecord {
 	const data = read();
 	const now = Date.now();
-	// The smallest number no clone in the list has: a deleted clone's number is given out again.
-	const taken = new Set(data.clones.map((item) => item.number));
+	// The smallest N no name in the list reads 分身 N with: a clone that took a topic as its name, or was deleted,
+	// gives its number out again.
+	const taken = new Set(data.clones.flatMap((item) => numberIn(item.name)));
 	let number = 1;
 	while (taken.has(number)) number++;
 	const record: CloneRecord = { id, number, name: `分身 ${number}`, file, status: "open", createdAt: now, updatedAt: now, from };
@@ -129,7 +180,7 @@ export function updateClone(id: string, patch: Partial<Pick<CloneRecord, "name" 
 	return record;
 }
 
-/** Forgets a clone and its files: its session and its draft. */
+/** Forgets a clone and its files: its session, its draft and its folders in focus. */
 export function removeClone(id: string): void {
 	const data = read();
 	const record = data.clones.find((item) => item.id === id);
@@ -138,9 +189,15 @@ export function removeClone(id: string): void {
 	write(data);
 	if (record.file.startsWith(CLONES_DIR) && existsSync(record.file)) rmSync(record.file, { force: true });
 	rmSync(draftFileOf(id), { force: true });
+	rmSync(focusFileOf(id), { force: true });
 }
 
 /** Where the input of a conversation is kept; the main one keeps the file it always had. */
 export function draftFileOf(conv: string): string {
 	return conv === MAIN ? join(DATA_DIR, "draft.json") : join(CLONES_DIR, `${conv}.draft.json`);
+}
+
+/** Where the folders in focus of a conversation are kept; the main one keeps the file it always had. */
+export function focusFileOf(conv: string): string {
+	return conv === MAIN ? join(DATA_DIR, "focus.json") : join(CLONES_DIR, `${conv}.focus.json`);
 }
