@@ -68,7 +68,31 @@
 	/* A report card has its time inside, so the button sits outside at the bottom, where the time would be. */
 	.msg.serene.report .msg-copy { bottom: 2px; }
 	.note { align-self: center; font-size: 12px; color: var(--muted); }
-	.note.error { color: var(--danger); }
+	/* A request that failed: one quiet line among her other notes — the label, the sentence, a "重试" that sends the
+	   last message again — and, on a click, a small box under it with what the endpoint said and the exception. */
+	.note.error { border: none; background: none; padding: 0; align-self: center; max-width: 86%; min-width: 0; font-size: 12px; color: var(--muted); cursor: pointer; text-align: center; }
+	.note.error:hover { color: var(--text); }
+	.note.error .err-label { font-weight: 500; color: var(--danger); }
+	.note.error:hover .err-label { color: color-mix(in srgb, var(--danger) 80%, var(--text)); }
+	.note.error .err-chev { display: inline-block; font-size: 10px; margin-left: 3px; transition: transform .15s; }
+	.note.error.open .err-chev { transform: rotate(90deg); }
+	.note .err-retry { margin-left: 10px; border: none; background: none; padding: 0; font-size: 12px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); cursor: pointer; }
+	.note .err-retry:hover { color: var(--accent); text-decoration-color: var(--accent); }
+	/* What a click on that line opens: the words for the user, then the exception in a quiet monospace box. */
+	.err-box { align-self: center; width: min(86%, 560px); min-width: 0; margin: -2px auto 6px; padding: 10px 13px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: var(--text); font-size: 12.5px; line-height: 1.6; text-align: left; animation: err-in .18s ease-out; }
+	.err-box-head { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; }
+	.err-box .err-box-label { color: var(--danger); font-size: 11px; font-weight: 500; letter-spacing: .02em; }
+	.err-box .err-at { margin-left: auto; color: var(--muted); font-size: 11px; }
+	.err-box .err-detail { color: var(--muted); overflow-wrap: anywhere; }
+	.err-box .err-raw { margin-top: 7px; padding: 6px 9px; background: var(--bg); border: 1px solid var(--line); border-radius: 7px; font: 11px/1.55 ui-monospace, Menlo, monospace; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; max-height: 200px; overflow: auto; }
+	/* Three or more error lines in a row fold into one line of counts; the lines live in a box under it, each still
+	   opening its own details. */
+	.note.fold-line.error-fold .err-label { color: var(--danger); }
+	.note.fold-line.error-fold:hover .err-label { color: color-mix(in srgb, var(--danger) 80%, var(--text)); }
+	.err-fold-box { display: flex; flex-direction: column; align-items: center; gap: 6px; align-self: stretch; }
+	.err-fold-box[hidden] { display: none; }
+	.err-fold-box .err-box { margin-top: -2px; }
+	@keyframes err-in { from { opacity: 0; transform: translateY(4px); } }
 	/* Review outcomes are not runtime errors. A pass is a quiet centered line like her tool notes; a refusal is a small centered card. */
 	.review-notice { align-self: center; width: min(86%, 560px); min-width: 0; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12px; line-height: 1.6; }
 	.review-notice .review-heading { display: flex; align-items: center; gap: 7px; font-weight: 500; color: var(--danger); }
@@ -777,6 +801,10 @@ const token = sessionStorage.getItem("serene-token") || "";
 const ui = {
 	/** The reply being streamed: its text so far and its bubbles. */
 	streaming: null, busy: false, approvals: new Map(),
+	/** Error lines of the run in progress, waiting for it to end before they get their 重试 (see settleFailures). */
+	failures: [],
+	/** The run in progress: whether it has said a word, whether the user stopped it, and what streamed but was taken back. */
+	replied: false, stopped: false, lastSilence: "",
 	// What 如心 is doing, as the server words it; renderStatus() decides what the status line shows.
 	activity: "在线", offline: false,
 	/** From /api/state: whether a connection is saved and the chat is running. */
@@ -1517,7 +1545,7 @@ async function forkFrom(entry, button) {
 		await openConv(clone.id);
 		$("input").focus();
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	} finally {
 		forking = false;
 		button.disabled = false;
@@ -2133,6 +2161,162 @@ function addNote(text, isError) {
 	scrollDown();
 }
 
+/** What to say when a failure comes without a reading of it (a request of the page's own, turned down by the server). */
+function failureOf(text) {
+	const raw = String(text ?? "").replace(/\s+/g, " ").trim();
+	return { label: "出错了", title: "这一步没做成", detail: raw.slice(0, 200) || "再试一次；总是这样就把下面那行交给懂的人看看。", text: raw };
+}
+
+/**
+ * A request that failed: one quiet line among her other notes — the kind of failure in red, and, on a click, a small
+ * box under it with what was meant for the user and the exception.
+ *
+ * The "重试" is not on the line as it appears. A run that fails is often tried again by Pi on its own; the page hears
+ * of the attempts together once they are over (see settleFailures), so the button is put where it belongs only then:
+ * on the last line when there are one or two, on the one line they fold into when there are three or more.
+ *
+ * `own` marks a failure of a request the page made itself (opening a conversation, saving a setting): it belongs to
+ * no run, so it is settled at once and never folds.
+ */
+function addFailure(event, own = false) {
+	const failure = event ?? {};
+	const line = document.createElement("div");
+	line.className = "note error" + entering("fade");
+	line.title = "点一下看看详情";
+	const said = failure.title || "这一句没得到回答";
+	line.append(el("span", "err-label", failure.label || "出错了"), ` ${said}`, el("span", "err-chev", "›"));
+	line.failure = failure;
+	const box = failureBox(failure, said);
+	// A failure with nothing more to say than its line has no box; the click does nothing then.
+	if (box) {
+		line.onclick = () => toggleFailureLine(line, box);
+	} else {
+		line.title = "";
+		line.classList.remove("error");
+	}
+	chatBox().appendChild(line);
+	if (own) {
+		addRetryButton(line);
+		scrollDown();
+		return;
+	}
+	// Part of the run in progress: the button waits until the run is over.
+	ui.failures.push(line);
+	scrollDown();
+}
+/** The box a click on an error line opens: the words for the user, then the exception; none when there is nothing more. */
+function failureBox(failure, said) {
+	const box = el("div", "err-box");
+	const head = el("div", "err-box-head");
+	head.append(el("span", "err-box-label", failure.label || "出错了"), el("span", "err-at", messageTime(Date.now())));
+	box.appendChild(head);
+	if (failure.detail && failure.detail !== said) box.appendChild(el("div", "err-detail", failure.detail));
+	if (failure.text && failure.text !== failure.detail) box.appendChild(el("div", "err-raw", failure.text));
+	return box.childElementCount > 1 ? box : null;
+}
+
+/**
+ * Takes an element out of the chat or puts one in without the lines on screen moving: what the chat grew or shrank
+ * by is added to scrollTop, so the line the eye was on stays where it was. Nothing is done when the chat was at the
+ * bottom, since then it stays at the bottom by itself.
+ */
+function keepScrollAt(task) {
+	const chat = $("chat");
+	const wasBottom = chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 1;
+	const height = chat.scrollHeight;
+	const top = chat.scrollTop;
+	task();
+	if (wasBottom) {
+		chat.scrollTop = chat.scrollHeight;
+		return;
+	}
+	chat.scrollTop = top + (chat.scrollHeight - height);
+}
+
+/** One error line's box goes under it or away; the line says which way it is. The lines on screen stay put. */
+function toggleFailureLine(line, box) {
+	const open = line.classList.toggle("open");
+	keepScrollAt(() => {
+		if (open) line.after(box);
+		else box.remove();
+	});
+}
+
+/** "重试": sends the last message again, and takes the error lines it answers with it. */
+function addRetryButton(line, withThem = []) {
+	const words = lastUserText();
+	if (!words) return;
+	const retry = el("button", "err-retry", "重试");
+	retry.title = "把上一句再发一次";
+	retry.onclick = (event) => {
+		event.stopPropagation();
+		for (const node of [...withThem, line]) node.remove();
+		$("input").value = words;
+		send();
+	};
+	line.appendChild(retry);
+}
+
+/**
+ * The run is over, retried as far as it would be or stopped by the user: the error lines it left get their button.
+ * Three or more of them in a row fold into one line of counts, as a run of tool notes does; each line inside still
+ * opens its own details. One or two stay as they are, with the button on the last.
+ */
+function settleFailures() {
+	const lines = ui.failures;
+	ui.failures = [];
+	if (lines.length === 0) return;
+	if (lines.length < 3) {
+		addRetryButton(lines.at(-1));
+		return;
+	}
+	// A div, not a button: the 重试 inside is a button of its own, and a button may not hold one.
+	const fold = el("div", "note fold-line error-fold");
+	fold.tabIndex = 0;
+	const name = el("span", "err-label", "出错了");
+	const chev = el("span", "chev", "›");
+	fold.append(name, ` 连续 ${lines.length} 次没成功`, chev);
+	fold.title = "点一下展开或收起";
+	const box = el("div", "err-fold-box");
+	box.hidden = true;
+	// The lines keep their clicks: the nodes move into the box, not copies of them. The fold and the box go where
+	// the last line was first, since moving it takes it out of the chat.
+	const last = lines.at(-1);
+	keepScrollAt(() => {
+		last.after(fold, box);
+		box.replaceChildren(...lines);
+	});
+	let tucked = true;
+	const toggle = () => {
+		tucked = !tucked;
+		fold.classList.toggle("open", !tucked);
+		keepScrollAt(() => {
+			box.hidden = tucked;
+		});
+	};
+	fold.onclick = toggle;
+	fold.onkeydown = (event) => {
+		if (event.key === "Enter" || event.key === " ") {
+			event.preventDefault();
+			toggle();
+		}
+	};
+	addRetryButton(fold, [box]);
+	scrollDown();
+}
+
+/** The user's last message here, to send again; none while the chat is still loading or has none. */
+function lastUserText() {
+	const bubble = [...chatBox().querySelectorAll(".msg.user")].at(-1);
+	return (bubble?.dataset.text ?? "").trim() || undefined;
+}
+
+/** Why a reply of hers came back empty, when it is not a failure of the endpoint worth its own card. */
+function silenceNote(text) {
+	const said = String(text ?? "").replace(/\s+/g, " ").trim();
+	return said ? failureOf(said) : failureOf("端点没有回话，这一句也就没有下文。");
+}
+
 // The diff of one file: "@@" headers, "+" and "-" lines, unchanged context.
 function diffBlock(change) {
 	const box = document.createElement("div");
@@ -2194,7 +2378,7 @@ function revealButton(path) {
 	button.innerHTML = FOLDER_SVG;
 	button.onclick = (event) => {
 		event.stopPropagation();
-		api("/api/files/reveal", { path }).catch((error) => addNote(error.message, true));
+		api("/api/files/reveal", { path }).catch((error) => addFailure(failureOf(error.message), true));
 	};
 	return button;
 }
@@ -2257,12 +2441,28 @@ function archived() {
 	return ui.view === null && ui.clone !== null && ui.clone.status !== "open";
 }
 
-function setBusy(busy) {
+function setBusy(busy, settled = true) {
 	ui.busy = busy;
 	syncRewind();
 	$("stopBtn").classList.toggle("hidden", !busy);
 	$("composer").classList.toggle("working", busy);
-	if (!busy) finishThinking();
+	if (busy) {
+		// A new run: whether it says anything and whether the user stops it start blank.
+		ui.replied = false;
+		ui.stopped = false;
+		ui.lastSilence = "";
+	} else {
+		finishThinking();
+		// Retried as far as it would be, or stopped by the user: the error lines it left get their 重试.
+		// Only when a run really ended here: loadState() sets the status from the server without one.
+		if (settled) {
+			const failed = ui.failures.length > 0;
+			settleFailures();
+			// A run that ends without a word, without a failure of its own and not stopped by the user leaves the
+			// user looking at nothing; that is worth a line. Stopped is an answer in itself, and a failure said so.
+			if (!ui.replied && !ui.stopped && !failed) addFailure(silenceNote(ui.lastSilence), true);
+		}
+	}
 	if (!busy && ui.streaming) {
 		showReply(ui.streaming.text, ui.streaming.bubbles, false);
 		ui.streaming = null;
@@ -2450,6 +2650,10 @@ function applyChat(event) {
 		case "reply":
 			// The final text replaces what streamed; an empty reply (only tool calls) removes its bubbles.
 			ui.lastReply = showReply(event.text, ui.streaming?.bubbles ?? [], false);
+			// The run's words so far: whether it said anything, and whether the user cut it short.
+			if (event.text) ui.replied = true;
+			if (event.stopped) ui.stopped = true;
+			if (!event.text) ui.lastSilence = (ui.streaming?.text ?? "").trim();
 			ui.streaming = null;
 			if (event.text) tuckToolRun();
 			break;
@@ -2457,9 +2661,12 @@ function applyChat(event) {
 			ui.activity = event.text;
 			renderStatus();
 			break;
-		case "error":
-			addNote(event.text, true);
-			break;
+	case "error":
+		addFailure(event);
+		break;
+	case "retrying":
+		// The run is being tried again; its error lines, if any, come once the retries are over.
+		break;
 		case "changes":
 			addChanges(event.files);
 			break;
@@ -2628,7 +2835,11 @@ async function loadState() {
 	restoreDraft(state.draft);
 	ui.activity = state.status;
 	if (ui.conv === "main") ui.mainBusy = state.busy;
-	setBusy(state.busy);
+	// Her status as the server has it, not the end of a run: nothing is settled here.
+	setBusy(state.busy, false);
+	// A run still going while the page reloaded: its reply so far is in the history, and counts as her having spoken.
+	// After setBusy, which starts a run's record blank.
+	if (state.busy && state.history.at(-1)?.role === "serene") ui.replied = true;
 	renderStatus();
 	// Once the chat is laid out: when the newest lines do not fill it, there is nothing to scroll, so load more now.
 	enterChat().then(() => loadOlderIfNeeded());
@@ -2817,7 +3028,7 @@ function renderFocus(folders) {
 		try {
 			renderFocus((await api("/api/unfocus", { path: item.path, conv: ui.conv })).folders);
 		} catch (error) {
-			addNote(error.message, true);
+			addFailure(failureOf(error.message), true);
 		}
 	});
 }
@@ -2867,7 +3078,7 @@ async function attach(kind) {
 			renderAttachments();
 		}
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 	$("input").focus();
 }
@@ -2891,7 +3102,7 @@ async function send() {
 	try {
 		await api("/api/say", { text, attachments: attachments.map((item) => item.path), conv: ui.conv });
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 }
 
@@ -4097,7 +4308,7 @@ async function mergeClone(clone) {
 		setClones(result.clones);
 		if (ui.view === null && ui.conv === clone.id) addNote("已经合并回主对话，这个分身现在只能翻看");
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	} finally {
 		mergingHere.delete(clone.id);
 		renderSessionMenuIfOpen();
@@ -4112,7 +4323,7 @@ async function dropClone(clone) {
 		setClones(result.clones);
 		if (shown) await openConv("main");
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 }
 
@@ -4124,7 +4335,7 @@ async function removeClone(clone) {
 		setClones(result.clones);
 		if (shown) await openConv("main");
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 }
 
@@ -4181,7 +4392,7 @@ async function newClone() {
 		await openConv(clone.id);
 		$("input").focus();
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 }
 
@@ -4193,7 +4404,7 @@ function cloneItem(clone) {
 	if (clone.status !== "open") item.classList.add("closed");
 	item.onclick = () => {
 		closeSessionMenu();
-		openConv(clone.id).catch((error) => addNote(error.message, true));
+		openConv(clone.id).catch((error) => addFailure(failureOf(error.message), true));
 	};
 	if (clone.status !== "open") {
 		item.append(binButton(`del:${clone.id}`, "删除这个分身", () => removeClone(clone)));
@@ -4270,7 +4481,7 @@ function taskItem(task) {
 	const item = sessionItem(`#${task.number} ${task.title}`, `${task.agent} · ${STATUS_WORDS[task.status]} · ${whenText(task.endedAt ?? task.updatedAt)}`, ui.view === task.id, isLive(task));
 	item.onclick = () => {
 		closeSessionMenu();
-		openTask(task.id).catch((error) => addNote(error.message, true));
+		openTask(task.id).catch((error) => addFailure(failureOf(error.message), true));
 	};
 	item.oncontextmenu = (event) => {
 		event.preventDefault();
@@ -4313,7 +4524,7 @@ async function removeTask(task) {
 		// setTasks() takes the page back to 如心 when the chat on screen was this one.
 		setTasks(tasks);
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 }
 
@@ -4322,7 +4533,7 @@ function renderSessionMenu() {
 	const main = sessionItem("如心 & 我", "主对话", ui.view === null && ui.conv === "main", (ui.conv !== "main" || ui.view !== null) && ui.mainBusy === true);
 	main.onclick = () => {
 		closeSessionMenu();
-		openConv("main").catch((error) => addNote(error.message, true));
+		openConv("main").catch((error) => addFailure(failureOf(error.message), true));
 	};
 	const items = [main];
 	items.push(el("div", "s-sep", "分身"));
@@ -4467,7 +4678,7 @@ function leaveView() {
 
 function backToMain() {
 	leaveView();
-	return loadState().catch((error) => addNote(error.message, true));
+	return loadState().catch((error) => addFailure(failureOf(error.message), true));
 }
 
 function renderViewBar() {
@@ -4487,7 +4698,7 @@ $("viewStop").onclick = async () => {
 	try {
 		setTasks((await api("/api/tasks/stop", { id: ui.view })).tasks);
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	} finally {
 		$("viewStop").disabled = false;
 	}
@@ -4500,7 +4711,7 @@ function addTaskNote(task, animate = true) {
 	const name = el("b", "", task.agent);
 	button.append(name, ` ${words[task.status] ?? "在做"}「${task.title}」 ›`);
 	button.title = `看 #${task.number} 的对话`;
-	button.onclick = () => openTask(task.id).catch(() => addNote("这个会话已经删掉了", true));
+	button.onclick = () => openTask(task.id).catch(() => addFailure(failureOf("这个会话已经删掉了"), true));
 	chatBox().appendChild(button);
 	scrollDown();
 }
@@ -4798,7 +5009,7 @@ $("input").addEventListener("paste", async (event) => {
 			renderAttachments();
 		}
 	} catch (error) {
-		addNote(error.message, true);
+		addFailure(failureOf(error.message), true);
 	}
 });
 async function fileToBase64(file) {

@@ -31,6 +31,7 @@ import { type Connection, DATA_DIR, PROVIDER_ID, SESSIONS_DIR } from "./config.t
 import { contextTrimExtension, mcpTrimExtension } from "./context-trim.ts";
 import { compactionFor, windowFromError } from "./context-window.ts";
 import { type Delegation, delegationExtension } from "./delegation.ts";
+import { type Failure, readError } from "./errors.ts";
 import { focusExtension, type FocusItem, migrateFocusMessages, type ShownFocus, splitAttachments, withAttachments } from "./focus.ts";
 import { MCP_LOG, loadedMcpConfig, mcpOfferExtension } from "./mcp.ts";
 import { addNote, ask, memoryExtension } from "./memory-extension.ts";
@@ -48,9 +49,13 @@ export type { ChatLine } from "./transcript.ts";
 export type ChatEvent =
 	| { type: "busy"; busy: boolean }
 	| { type: "delta"; text: string }
-	| { type: "reply"; text: string }
+	/** Her reply as it stands when the message is whole; `stopped` when the user cut it short. */
+	| { type: "reply"; text: string; stopped?: boolean }
 	| { type: "activity"; text: string }
-	| { type: "error"; text: string }
+	/** A request that failed, read into a card; `text` is the exception as it came, for whoever wants it. */
+	| ({ type: "error"; text: string } & Failure)
+	/** The run is being tried again after a failure; the page holds its error lines back until it knows how it ends. */
+	| { type: "retrying" }
 	| { type: "changes"; files: FileChange[] }
 	/** A tool call of hers that went through, as one line: "如心 读取了 notes.md". */
 	| { type: "action"; action: Action; call?: string }
@@ -248,6 +253,8 @@ export class Companion {
 	private reloading = false;
 	/** Settles when a reload in progress is done; a message waits for it, so it never starts a run mid-reload. */
 	private reloaded: Promise<void> = Promise.resolve();
+	/** Failures of the run in progress, held back while Pi may still be retrying them on its own. */
+	private held: string[] = [];
 
 	constructor(
 		conv: string,
@@ -318,7 +325,34 @@ export class Companion {
 			if (this.session.isStreaming) await this.session.steer(full, given);
 			else await this.session.prompt(full, { expandPromptTemplates: false, images: given });
 		})();
-		run.catch((error: unknown) => this.emit({ type: "error", text: errorText(error) }));
+		run.catch((error: unknown) => this.fail(errorText(error)));
+	}
+
+	/** A failure of hers, read into a card for the page instead of the raw exception. */
+	private fail(message: string): void {
+		const failure = readError(message);
+		this.emit({ type: "error", text: failure.raw || message || "模型返回了错误", ...failure });
+	}
+
+	/**
+	 * A failure of a run that Pi may still try again on its own: kept, not shown yet. Pi tells of every failed attempt
+	 * as it happens and of the whole retry only when it ends (auto_retry_end), so the page hears of the attempts
+	 * together, after the last one — and not at all when a later one went through.
+	 */
+	private heldFailure(message: string): void {
+		this.held.push(message);
+		if (this.held.length === 1) this.emit({ type: "retrying" });
+	}
+
+	/**
+	 * The run's retries are over. Tried through: the failures kept are shown now, as far as there were any.
+	 * Succeeded: they are dropped, since the reply that came after them answered the message after all.
+	 */
+	private flushFailures(succeeded = false): void {
+		const kept = this.held;
+		this.held = [];
+		if (succeeded) return;
+		for (const message of kept) this.fail(message);
 	}
 
 	/**
@@ -377,7 +411,7 @@ export class Companion {
 				{ triggerTurn: true, deliverAs: "steer" },
 			);
 		})();
-		run.catch((error: unknown) => this.emit({ type: "error", text: errorText(error) }));
+		run.catch((error: unknown) => this.fail(errorText(error)));
 	}
 
 	/**
@@ -469,13 +503,15 @@ export class Companion {
 				this.emit({ type: "busy", busy: true });
 				this.set({ kind: "thinking" });
 				return;
-			case "agent_settled":
-				this.running = false;
-				this.tools.clear();
-				this.liveEdits.clear();
-				this.set({ kind: "idle" });
-				this.emit({ type: "busy", busy: false });
-				if (this.learned !== undefined) this.learnedWindow(this.learned);
+		case "agent_settled":
+			this.running = false;
+			this.tools.clear();
+			this.liveEdits.clear();
+			this.set({ kind: "idle" });
+			this.emit({ type: "busy", busy: false });
+			// A run stopped by the user ends without a word on its retries: a failure kept meanwhile is shown now.
+			if (this.held.length) this.flushFailures();
+			if (this.learned !== undefined) this.learnedWindow(this.learned);
 				// After the settle event has returned; a message sent meanwhile starts a run, which reload waits out.
 				else if (this.reloadWanted) setTimeout(() => void this.reloadNow(), 0);
 				return;
@@ -488,26 +524,27 @@ export class Companion {
 					return;
 				}
 				if (event.message.role !== "assistant") return;
-				const text = joinText(event.message.content);
-				// Pi persists this same object right after notifying us, so history() can put the line where the page showed it.
-				(event.message as Shown).sereneShownAt = this.firstTextAt ?? Date.now();
-				this.firstTextAt = undefined;
-				this.emit({ type: "reply", text });
+			const text = joinText(event.message.content);
+			// Pi persists this same object right after notifying us, so history() can put the line where the page showed it.
+			(event.message as Shown).sereneShownAt = this.firstTextAt ?? Date.now();
+			this.firstTextAt = undefined;
+			// stopped: the user cut it short. An empty reply then is no failure, and the page does not say so.
+			this.emit({ type: "reply", text, stopped: event.message.stopReason === "aborted" });
 				if (text) this.replyStored(event.message);
 				// With tool calls the status already names the tool that runs next; a plain reply leaves her thinking.
 				if (!event.message.content.some((part) => part.type === "toolCall")) this.set({ kind: "thinking" });
-				if (event.message.stopReason === "error") {
-					const message = event.message.errorMessage ?? "";
-					// Pi compacts and retries after an overflow on its own; the window it names fixes the next ones.
-					const window = windowFromError(message);
-					if (window !== undefined && window < this.contextWindow) {
-						this.learned = window;
-						return;
-					}
-					this.emit({ type: "error", text: message || "模型返回了错误" });
+			if (event.message.stopReason === "error") {
+				const message = event.message.errorMessage ?? "";
+				// Pi compacts and retries after an overflow on its own; the window it names fixes the next ones.
+				const window = windowFromError(message);
+				if (window !== undefined && window < this.contextWindow) {
+					this.learned = window;
+					return;
 				}
-				return;
+				this.heldFailure(message);
 			}
+			return;
+		}
 			// Pi emits this before the approval gate runs; while a request is open the status says so instead.
 			case "tool_execution_start":
 				this.tools.set(event.toolCallId, { name: event.toolName, args: event.args });
@@ -532,6 +569,10 @@ export class Companion {
 				this.set({ kind: "retrying" });
 				return;
 			case "auto_retry_end":
+				// Tried through: what failed and was kept goes to the page now. Succeeded: it is dropped.
+				this.flushFailures(event.success);
+				this.set(this.running ? { kind: "thinking" } : { kind: "idle" });
+				return;
 			case "compaction_end":
 				this.set(this.running ? { kind: "thinking" } : { kind: "idle" });
 				return;
